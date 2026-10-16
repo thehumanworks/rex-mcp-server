@@ -18,6 +18,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	codemode "github.com/thehumanworks/codemode-go"
+	"github.com/thehumanworks/codemode-go/mcptool"
 
 	"github.com/thehumanworks/rex-mcp-server/internal/events"
 	"github.com/thehumanworks/rex-mcp-server/internal/rexcli"
@@ -59,9 +61,9 @@ type Server struct {
 	subMu sync.Mutex
 	subs  map[string]func() // subscribed resource URI -> unpin
 
-	tools []*toolEntry // every tool, in registration order, for code mode
+	code  *mcptool.Registry // every tool registers through it, for code mode
 	catMu sync.Mutex
-	cats  map[string]*catalog // discovery catalogue per server override
+	cats  map[string]*apiCatalog // API and block methods per server override
 }
 
 // New builds the server and registers every tool, resource, and prompt.
@@ -100,11 +102,11 @@ func New(cfg Config) *Server {
 		SubscribeHandler:   s.subscribe,
 		UnsubscribeHandler: s.unsubscribe,
 	})
+	s.code = s.newCodeRegistry()
 	s.registerTools()
+	s.code.Register() // adds rex_code and rex://code/types; no-op when off
 	if cfg.CodeMode != CodeModeOff {
-		s.registerCode()
-		s.registerCodeResources()
-		warmSandbox()
+		go codemode.Warm()
 	}
 	s.registerResources()
 	s.registerPrompts()

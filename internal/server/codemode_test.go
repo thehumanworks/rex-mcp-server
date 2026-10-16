@@ -9,42 +9,32 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestUnwrapResult(t *testing.T) {
-	v, err := unwrapResult(jsonResult(map[string]any{"a": 1}), nil)
-	if err != nil || string(v) != `{"a":1}` {
-		t.Errorf("structured: %s %v", v, err)
-	}
-	v, _ = unwrapResult(textResult(`{"b":2}`, nil), nil)
-	if string(v) != `{"b":2}` {
-		t.Errorf("json text: %s", v)
-	}
-	v, _ = unwrapResult(textResult("plain words", nil), nil)
-	if string(v) != `"plain words"` {
-		t.Errorf("plain text: %s", v)
-	}
-	r := textResult("bad thing", nil)
-	r.IsError = true
-	if _, err := unwrapResult(r, nil); err == nil || err.Error() != "bad thing" {
-		t.Errorf("isError: %v", err)
-	}
-}
-
 func TestCodeToolRegistryOffline(t *testing.T) {
 	s := New(Config{Version: "test"})
-	if len(s.tools) != 12 {
-		t.Fatalf("registry has %d tools", len(s.tools))
+	if n := len(s.code.Tools()); n != 12 {
+		t.Fatalf("registry has %d tools", n)
 	}
-	if s.findTool("capture") == nil || s.findTool("rex_capture") == nil || s.findTool("rex.capture") == nil {
-		t.Error("findTool")
+	// Scripts reach tools by member name, full name, or namespace path, and
+	// argument validation happens before the handler runs.
+	for _, name := range []string{"inspect", "rex_inspect", "rex.inspect"} {
+		_, err := s.code.Call(context.Background(), name, json.RawMessage(`{"what":"nonsense"}`))
+		if err == nil || !strings.Contains(err.Error(), "invalid arguments") {
+			t.Errorf("%s: want validation error, got %v", name, err)
+		}
 	}
-	// Argument validation happens before the handler runs.
-	_, err := s.findTool("inspect").call(context.Background(), json.RawMessage(`{"what":"nonsense"}`))
-	if err == nil || !strings.Contains(err.Error(), "invalid arguments") {
-		t.Errorf("want validation error, got %v", err)
+	if !strings.Contains(s.code.Declarations(), "declare const rex: {") {
+		t.Error("declarations")
 	}
+	if got := string(withDefaultServer(json.RawMessage(`{"block":"b"}`), "lab")); got != `{"block":"b","server":"lab"}` {
+		t.Errorf("withDefaultServer: %s", got)
+	}
+	if got := string(withDefaultServer(json.RawMessage(`{"server":"own"}`), "lab")); got != `{"server":"own"}` {
+		t.Errorf("withDefaultServer keeps explicit: %s", got)
+	}
+
 	only := New(Config{Version: "test", CodeMode: CodeModeOnly})
-	if len(only.tools) != 12 {
-		t.Errorf("only mode registry: %d", len(only.tools))
+	if n := len(only.code.Tools()); n != 12 {
+		t.Errorf("only mode registry: %d", n)
 	}
 	if !strings.Contains(only.instructions(), "Everything happens through `rex_code`") {
 		t.Error("only-mode instructions")
@@ -77,9 +67,10 @@ func TestLiveCodeMode(t *testing.T) {
 
 	// Discovery from inside the sandbox.
 	st, text, isErr := codeCall(t, cs, `
-		const [found, tool, method, ns] = await Promise.all([
+		const [found, tool, byName, method, ns] = await Promise.all([
 			search("split a pane", {limit: 5}),
 			describe("rex.capture"),
+			describe("rex_capture"),
 			describe("api.session.view"),
 			describe("rex"),
 		]);
@@ -87,10 +78,12 @@ func TestLiveCodeMode(t *testing.T) {
 		return {
 			paths: found.results.map(r => r.path),
 			toolTypes: tool.types,
+			sameByName: byName.path === tool.path,
 			methodTypes: method.types,
 			methodCall: method.call,
 			nsHasRun: ns.types.includes("run(args:"),
 			blockPwd: (await describe("block.pwd")).kind,
+			apiGroup: (await describe("api")).members.length,
 		};`, nil)
 	if isErr {
 		t.Fatalf("discovery script failed: %s", text)
@@ -98,24 +91,26 @@ func TestLiveCodeMode(t *testing.T) {
 	var out struct {
 		Paths       []string `json:"paths"`
 		ToolTypes   string   `json:"toolTypes"`
+		SameByName  bool     `json:"sameByName"`
 		MethodTypes string   `json:"methodTypes"`
 		MethodCall  string   `json:"methodCall"`
 		NsHasRun    bool     `json:"nsHasRun"`
 		BlockPwd    string   `json:"blockPwd"`
+		APIGroup    int      `json:"apiGroup"`
 	}
 	b, _ := json.Marshal(st["result"])
 	_ = json.Unmarshal(b, &out)
 	if !strings.Contains(strings.Join(out.Paths, " "), "api.session.new_split") && !strings.Contains(strings.Join(out.Paths, " "), "rex.run") {
 		t.Errorf("search did not find a split tool: %v", out.Paths)
 	}
-	if !strings.Contains(out.ToolTypes, "capture(args: {") || !strings.Contains(out.ToolTypes, "block?: string;") {
+	if !strings.Contains(out.ToolTypes, "capture(args: {") || !strings.Contains(out.ToolTypes, "block?: string;") || !out.SameByName {
 		t.Errorf("tool types: %s", out.ToolTypes)
 	}
 	if !strings.Contains(out.MethodTypes, "type Args = {") || !strings.Contains(out.MethodCall, `rex.api({op: "call", method: "session.view"`) {
 		t.Errorf("method describe: %s / %s", out.MethodTypes, out.MethodCall)
 	}
-	if !out.NsHasRun || out.BlockPwd != "block_method" {
-		t.Errorf("namespace/block describe: %+v", out)
+	if !out.NsHasRun || out.BlockPwd != "block_method" || out.APIGroup < 10 {
+		t.Errorf("namespace/block/group describe: %+v", out)
 	}
 	if !strings.Contains(text, "Script completed") || !strings.Contains(text, "<console_output>\nfound ") {
 		t.Errorf("text report: %s", text)
@@ -168,9 +163,9 @@ func TestLiveCodeMode(t *testing.T) {
 	if !isErr || !strings.Contains(text, "Did you mean rex.capture") {
 		t.Errorf("did-you-mean: %s", text)
 	}
-	_, text, isErr = codeCall(t, cs, `for(;;){}`, map[string]any{"timeout": "1s"})
-	if !isErr || !strings.Contains(text, "timed out") {
-		t.Errorf("timeout: %s", text)
+	_, text, isErr = codeCall(t, cs, `console.log("spinning"); for(;;){}`, map[string]any{"timeout": "1s"})
+	if !isErr || !strings.Contains(text, "timed out") || !strings.Contains(text, "spinning") {
+		t.Errorf("timeout keeps console output: %s", text)
 	}
 
 	// The declarations resource.

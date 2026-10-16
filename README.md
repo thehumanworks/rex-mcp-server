@@ -88,11 +88,16 @@ const screens = await Promise.all(
 return screens.map(x => x.screen.split("\n")[0]);
 ```
 
-The sandbox is QuickJS compiled to WebAssembly, run by wazero (no cgo). It
-has no network, filesystem, timers, or modules; tool calls go through the
-server's own handlers with the same validation, and run concurrently up to a
-small limit. Each script has a wall-clock timeout (default 60s, `timeout`
-argument, max 10m), a 64 MiB heap, a cap on tool calls, and clipped output.
+Code mode is provided by the
+[codemode-go](https://github.com/thehumanworks/codemode-go) library; this
+server only adds the Rex catalogue (`api.*` and `block.*` methods from
+`rex api list`) and the per-call `server` override. The sandbox is QuickJS
+compiled to WebAssembly, run by wazero (no cgo). It has no network, no
+environment, an empty read-only filesystem and no timers; tool calls go
+through the server's own handlers with the same validation, and run
+concurrently up to a small limit. Each script has a wall-clock timeout
+(default 60s, `timeout` argument, max 10m), a 64 MiB heap, a cap on tool
+calls, and clipped output.
 `describe("rex")` returns the whole namespace as TypeScript declarations;
 `rex://code/types` serves the same text as a resource.
 
@@ -132,3 +137,6 @@ make run-http     # serve on 127.0.0.1:8765 with info logging
 The integration test (`internal/server/integration_test.go`) creates a scratch
 session named `mcp-test-*`, exercises every tool, resource, and prompt against
 it, and kills it afterwards. It skips when `rex whoami` fails.
+
+The `codemode-go` dependency is a private module for now, so builds need
+`GOPRIVATE=github.com/thehumanworks/*` and git access to that repository.
