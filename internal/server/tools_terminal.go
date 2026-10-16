@@ -67,7 +67,7 @@ func (s *Server) registerRun() {
 	addTool(s, &mcp.Tool{
 		Name:        "rex_run",
 		Title:       "Run a command in a new tab or split",
-		Description: "Open a new terminal pane in a Rex session, either as a new tab or as a split beside an existing pane, and start a program or a shell in it. Optionally wait for the program to exit and return its exit code and screen. Returns the IDs needed for later calls.",
+		Description: "Open a new terminal pane in a Rex session, either as a new tab or as a split beside an existing pane, and start a program or a shell in it. Optionally wait for the program to exit and return its exit code and screen. Returns the IDs needed for later calls. A pane started with a command stays open after the program exits (keep_open defaults to true) so rex_capture can still read it; with keep_open false the pane closes on exit and its block ID stops resolving, so capture it before the program ends or rely on the screen this call returns when waiting.",
 		Annotations: additive,
 		InputSchema: schema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runIn) (*mcp.CallToolResult, any, error) {

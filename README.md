@@ -137,6 +137,3 @@ make run-http     # serve on 127.0.0.1:8765 with info logging
 The integration test (`internal/server/integration_test.go`) creates a scratch
 session named `mcp-test-*`, exercises every tool, resource, and prompt against
 it, and kills it afterwards. It skips when `rex whoami` fails.
-
-The `codemode-go` dependency is a private module for now, so builds need
-`GOPRIVATE=github.com/thehumanworks/*` and git access to that repository.
