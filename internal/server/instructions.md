@@ -28,6 +28,8 @@ As part of the first request that identifies the work, label the session with `r
 - **Events**: `rex_events` keeps a background stream per scope. Call once to get a cursor, do work, call again with that cursor and a `wait` to block until something matching arrives (for example `name=child_exited`).
 - **Anything else**: `rex_api` with `op=list`, `op=describe`, then `op=call`. Block methods (for example `format`, `process`, `pwd`, `list_dir`, `write`) are called with `block` set. `rex_do` runs init.lua actions and Lua scripts.
 
+{{CODEMODE}}
+
 Save the IDs each call returns and use them in later calls. If a call times out, inspect before retrying: the action may have succeeded. Verify results (capture a pane, inspect the layout) before reporting success, and describe results in the user's terms (tab, pane, session).
 
 Closing a session, tab, or pane is destructive; close only what the request names. Do not stop or restart the Rex server unless asked. Resources: `rex://skill` has the full agent guide, `rex://api` the method catalogue, `rex://docs` the documentation index, and `rex://sessions` the live session list.

@@ -38,7 +38,7 @@ type whoamiIn struct {
 }
 
 func (s *Server) registerWhoami() {
-	mcp.AddTool(s.mcp, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:        "rex_whoami",
 		Title:       "Who and where am I in Rex",
 		Description: "Report the connected Rex server, the caller's identity, and the caller's own session, window, and pane. Only IDs that exist on the server are reported, so use this when inherited IDs may be stale.",
@@ -134,7 +134,7 @@ func (s *Server) registerInspect() {
 		enum(sc, "what", "auto", "sessions", "session", "window", "block", "clients", "block_types", "server", "hosts")
 		dflt(sc, "what", "auto")
 	})
-	mcp.AddTool(s.mcp, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:        "rex_inspect",
 		Title:       "Inspect Rex state",
 		Description: "Read Rex state: the session list, one session's tabs and panes (with focus and optional running processes), one window, one block and its methods, connected clients, available block types, server status, or known hosts. Prefer this over guessing IDs.",

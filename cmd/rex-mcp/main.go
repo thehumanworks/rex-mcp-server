@@ -33,12 +33,18 @@ func main() {
 		block      = flag.String("block", "", "default pane for tools (default: $REX_BLOCK)")
 		httpAddr   = flag.String("http", "", "serve streamable HTTP on this address instead of stdio, e.g. 127.0.0.1:8765")
 		logLevel   = flag.String("log-level", envOr("REX_MCP_LOG", "warn"), "log level: debug, info, warn, error")
+		codeMode   = flag.String("codemode", envOr("REX_MCP_CODEMODE", "on"), "code mode: on (rex_code plus the other tools), only (rex_code alone), off")
 		showVer    = flag.Bool("version", false, "print the version and exit")
 	)
 	flag.Parse()
 	if *showVer {
 		fmt.Println("rex-mcp", version)
 		return
+	}
+
+	if !server.ValidCodeMode(*codeMode) {
+		fmt.Fprintf(os.Stderr, "rex-mcp: -codemode must be on, only, or off (got %q)\n", *codeMode)
+		os.Exit(2)
 	}
 
 	var lvl slog.Level
@@ -56,7 +62,7 @@ func main() {
 	}
 
 	cli := &rexcli.Client{Bin: *rexBin, Server: *rexServer, Timeout: *rexTimeout, Logger: logger}
-	srv := server.New(server.Config{Rex: cli, Session: *session, Block: *block, Version: version, Logger: logger})
+	srv := server.New(server.Config{Rex: cli, Session: *session, Block: *block, Version: version, CodeMode: *codeMode, Logger: logger})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -79,7 +85,7 @@ func main() {
 		return
 	}
 
-	logger.Info("rex-mcp serving stdio", "version", version, "session", *session, "block", *block)
+	logger.Info("rex-mcp serving stdio", "version", version, "session", *session, "block", *block, "codemode", *codeMode)
 	if err := srv.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		logger.Error("server failed", "err", err)
 		os.Exit(1)

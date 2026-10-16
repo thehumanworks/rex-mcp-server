@@ -41,6 +41,9 @@ type Config struct {
 	Version string
 	// DocsBase overrides the documentation URL.
 	DocsBase string
+	// CodeMode is "on" (default: rex_code beside the other tools), "only"
+	// (rex_code alone; scripts reach the other tools), or "off".
+	CodeMode string
 	Logger   *slog.Logger
 }
 
@@ -55,6 +58,10 @@ type Server struct {
 
 	subMu sync.Mutex
 	subs  map[string]func() // subscribed resource URI -> unpin
+
+	tools []*toolEntry // every tool, in registration order, for code mode
+	catMu sync.Mutex
+	cats  map[string]*catalog // discovery catalogue per server override
 }
 
 // New builds the server and registers every tool, resource, and prompt.
@@ -70,6 +77,12 @@ func New(cfg Config) *Server {
 	}
 	if cfg.DocsBase == "" {
 		cfg.DocsBase = DefaultDocsBase
+	}
+	if cfg.CodeMode == "" {
+		cfg.CodeMode = CodeModeOn
+	}
+	if !ValidCodeMode(cfg.CodeMode) {
+		panic("unknown code mode " + cfg.CodeMode)
 	}
 	s := &Server{cfg: cfg, rex: cfg.Rex, log: cfg.Logger, docs: strings.TrimRight(cfg.DocsBase, "/"), subs: map[string]func(){}}
 	s.hub = events.New(s.startEvents, events.Options{Logger: cfg.Logger})
@@ -88,6 +101,11 @@ func New(cfg Config) *Server {
 		UnsubscribeHandler: s.unsubscribe,
 	})
 	s.registerTools()
+	if cfg.CodeMode != CodeModeOff {
+		s.registerCode()
+		s.registerCodeResources()
+		warmSandbox()
+	}
 	s.registerResources()
 	s.registerPrompts()
 	return s
@@ -114,7 +132,15 @@ func (s *Server) instructions() string {
 		}
 		loc += ". Tools default to that session and pane when no target is given. Never send input to that pane: it is where the agent itself runs."
 	}
-	return strings.ReplaceAll(instructions, "{{LOCATION}}", loc)
+	var code string
+	switch s.cfg.CodeMode {
+	case CodeModeOn:
+		code = "## Scripting\n\n`rex_code` runs JavaScript that calls these same tools as `rex.<name>(args)` (for example `rex.capture`, `rex.run`) with `await`, and discovers more with `await search(\"...\")` and `await describe(\"api.session.view\")`. Prefer it when a task needs several calls: inspect then act, loop over panes, wait and verify. Single actions can use the tools directly."
+	case CodeModeOnly:
+		code = "## Scripting\n\nEverything happens through `rex_code`: it runs JavaScript in which the Rex tools are async methods on `rex` (`await rex.inspect({})`, `await rex.run({argv: [\"ls\"]})`). Start by calling `await describe(\"rex\")` to see the tool signatures, or `await search(\"what you need\")` to find a tool or server API method, then write the script that does the work and returns a summary. Tool names in the text below (rex_inspect, rex_run, ...) are the methods rex.inspect, rex.run, and so on."
+	}
+	out := strings.ReplaceAll(instructions, "{{LOCATION}}", loc)
+	return strings.ReplaceAll(out, "{{CODEMODE}}", code)
 }
 
 // cli returns the rex client for an optional server override.

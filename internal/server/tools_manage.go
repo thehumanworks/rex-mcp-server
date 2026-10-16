@@ -32,7 +32,7 @@ func (s *Server) registerSession() {
 	schema := schemaFor[sessionIn](func(sc *jsonschema.Schema) {
 		enum(sc, "action", "list", "create", "rename", "move", "kill")
 	})
-	mcp.AddTool(s.mcp, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:        "rex_session",
 		Title:       "Manage sessions",
 		Description: "List sessions, create a session with a first tab, rename a session, reorder sessions, or kill sessions. Creating does not display the session in an app; use rex_client action=do name=session.select for that. Kill destroys every tab and pane in the session.",
@@ -160,7 +160,7 @@ func (s *Server) registerLayout() {
 		enum(sc, "kind", "block", "window")
 		enum(sc, "zoom", "on", "off", "toggle")
 	})
-	mcp.AddTool(s.mcp, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:        "rex_layout",
 		Title:       "Arrange panes and tabs",
 		Description: "Focus a pane or tab (by target or direction), zoom a pane to fill its tab, move a pane beside another (also across tabs), swap two panes, rename a pane or tab, close panes or tabs, or reorder tabs. Moving preserves the running program. Closing is destructive: close only what the request names.",
@@ -330,7 +330,7 @@ func (s *Server) registerClient() {
 	schema := schemaFor[clientIn](func(sc *jsonschema.Schema) {
 		enum(sc, "action", "list", "inspect", "actions", "do")
 	})
-	mcp.AddTool(s.mcp, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:        "rex_client",
 		Title:       "Control a connected Rex app",
 		Description: "Work with clients: the Rex apps connected to the server. List them, inspect one, list the actions an app offers, or perform an app action to control its interface: show a session (session.select), go to a tab (client.tab.goto), change font size, toggle the sidebar, reload config. Check actions first; they vary by app and version. Actions that close windows, install updates, pair devices, or change hosts need an explicit user request.",

@@ -17,6 +17,11 @@ import (
 // CLI. It skips when no Rex server answers.
 func live(t *testing.T) (*mcp.ClientSession, func(args ...string) []byte) {
 	t.Helper()
+	return liveWith(t, Config{})
+}
+
+func liveWith(t *testing.T, cfg Config) (*mcp.ClientSession, func(args ...string) []byte) {
+	t.Helper()
 	if _, err := exec.LookPath("rex"); err != nil {
 		t.Skip("rex not installed")
 	}
@@ -24,7 +29,8 @@ func live(t *testing.T) (*mcp.ClientSession, func(args ...string) []byte) {
 		t.Skip("no Rex server reachable")
 	}
 	cli := &rexcli.Client{}
-	srv := New(Config{Rex: cli, Version: "test"})
+	cfg.Rex, cfg.Version = cli, "test"
+	srv := New(cfg)
 	ct, st := mcp.NewInMemoryTransports()
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { _ = srv.Run(ctx, st) }()
@@ -84,8 +90,8 @@ func TestLiveEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 12 {
-		t.Errorf("want 12 tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 13 {
+		t.Errorf("want 13 tools, got %d", len(tools.Tools))
 	}
 	if !strings.Contains(cs.InitializeResult().Instructions, "Rex is a terminal multiplexer") {
 		t.Error("instructions missing")
@@ -96,8 +102,8 @@ func TestLiveEndToEnd(t *testing.T) {
 	}
 	res, _ := cs.ListResources(ctx, nil)
 	tmpl, _ := cs.ListResourceTemplates(ctx, nil)
-	if len(res.Resources) != 4 || len(tmpl.ResourceTemplates) != 4 {
-		t.Errorf("want 4 resources and 4 templates, got %d/%d", len(res.Resources), len(tmpl.ResourceTemplates))
+	if len(res.Resources) != 5 || len(tmpl.ResourceTemplates) != 4 {
+		t.Errorf("want 5 resources and 4 templates, got %d/%d", len(res.Resources), len(tmpl.ResourceTemplates))
 	}
 
 	// whoami + inspect.

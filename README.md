@@ -46,8 +46,8 @@ inherited and become the default targets, and the server refuses to type into
 the agent's own pane. Outside Rex, tools need an explicit `session`.
 
 Flags: `-rex`, `-server` (Rex host label, like `rex --server`), `-rex-timeout`,
-`-session`, `-block`, `-http`, `-log-level`, `-version`. Environment:
-`REX_MCP_REX`, `REX_MCP_SERVER`, `REX_MCP_LOG`.
+`-session`, `-block`, `-http`, `-codemode`, `-log-level`, `-version`.
+Environment: `REX_MCP_REX`, `REX_MCP_SERVER`, `REX_MCP_CODEMODE`, `REX_MCP_LOG`.
 
 ## Tools
 
@@ -65,10 +65,40 @@ Flags: `-rex`, `-server` (Rex host label, like `rex --server`), `-rex-timeout`,
 | `rex_events` | Cursor-based reads from a background event stream, with filters and blocking waits. |
 | `rex_do` | Run init.lua actions, block actions, or Lua scripts. |
 | `rex_api` | List, describe, and call any server or block method. |
+| `rex_code` | Run a JavaScript program that calls the tools above, with in-script `search` and `describe` (code mode). |
 
 Every tool takes optional `session`, `block`/`window` where relevant, and
 `server` for another host. Read-only and destructive tools carry the matching
 MCP annotations.
+
+## Code mode
+
+`rex_code` follows the code mode pattern of Cloudflare's `@cloudflare/codemode`
+and pi's codemode extension: instead of one tool call per step, the agent
+writes a script and the server runs it in a sandbox. Inside the script the
+tools are async methods on a `rex` object, discovery is incremental, and only
+the return value and console output come back:
+
+```js
+const found = await search("resize a pane");        // ranked paths: rex.*, api.*, block.*
+const sig = await describe("api.session.resize_pane"); // TypeScript types + how to call
+const s = await rex.inspect({what: "session"});
+const screens = await Promise.all(
+  s.summary.windows[0].blocks.map(b => rex.capture({block: b.block_id})));
+return screens.map(x => x.screen.split("\n")[0]);
+```
+
+The sandbox is QuickJS compiled to WebAssembly, run by wazero (no cgo). It
+has no network, filesystem, timers, or modules; tool calls go through the
+server's own handlers with the same validation, and run concurrently up to a
+small limit. Each script has a wall-clock timeout (default 60s, `timeout`
+argument, max 10m), a 64 MiB heap, a cap on tool calls, and clipped output.
+`describe("rex")` returns the whole namespace as TypeScript declarations;
+`rex://code/types` serves the same text as a resource.
+
+`-codemode on` (default) offers `rex_code` next to the other tools, `only`
+exposes just `rex_code` so the tool list costs one schema, and `off` removes
+it.
 
 ## Resources and prompts
 
