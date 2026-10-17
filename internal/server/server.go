@@ -64,6 +64,12 @@ type Server struct {
 	code  *mcptool.Registry // every tool registers through it, for code mode
 	catMu sync.Mutex
 	cats  map[string]*apiCatalog // API and block methods per server override
+
+	watchMu   sync.Mutex
+	watches   map[string]*watch // resumable waits by id
+	watchSeq  int
+	stop      chan struct{} // closed by Close
+	closeOnce sync.Once
 }
 
 // New builds the server and registers every tool, resource, and prompt.
@@ -86,9 +92,10 @@ func New(cfg Config) *Server {
 	if !ValidCodeMode(cfg.CodeMode) {
 		panic("unknown code mode " + cfg.CodeMode)
 	}
-	s := &Server{cfg: cfg, rex: cfg.Rex, log: cfg.Logger, docs: strings.TrimRight(cfg.DocsBase, "/"), subs: map[string]func(){}}
+	s := &Server{cfg: cfg, rex: cfg.Rex, log: cfg.Logger, docs: strings.TrimRight(cfg.DocsBase, "/"), subs: map[string]func(){}, watches: map[string]*watch{}, stop: make(chan struct{})}
 	s.hub = events.New(s.startEvents, events.Options{Logger: cfg.Logger})
 	s.hub.OnEvent = s.onEvent
+	go s.reapWatches(s.stop)
 
 	s.mcp = mcp.NewServer(&mcp.Implementation{
 		Name:        "rex",
@@ -122,8 +129,14 @@ func (s *Server) Run(ctx context.Context, t mcp.Transport) error {
 	return s.mcp.Run(ctx, t)
 }
 
-// Close stops background event streams.
-func (s *Server) Close() { s.hub.Close() }
+// Close stops background event streams and watches.
+func (s *Server) Close() {
+	s.closeOnce.Do(func() {
+		close(s.stop)
+		s.closeWatches()
+		s.hub.Close()
+	})
+}
 
 func (s *Server) instructions() string {
 	loc := "REX_SESSION and REX_BLOCK are not set for this server, so there is no default location. Pass session and block explicitly, or call rex_whoami and rex_inspect to find them."

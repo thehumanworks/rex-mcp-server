@@ -58,11 +58,11 @@ Environment: `REX_MCP_REX`, `REX_MCP_SERVER`, `REX_MCP_CODEMODE`, `REX_MCP_LOG`.
 | `rex_run` | Start a program or shell in a new tab or split; optionally wait for it and return exit code and screen. |
 | `rex_capture` | A pane's screen (text, HTML, or VT) plus its foreground process and last exit. |
 | `rex_send` | Type text and key presses into a pane. |
-| `rex_wait` | Block until a program exits or a pane, tab, or session closes. |
+| `rex_wait` | Block until a program exits, a pane, tab, or session closes, or (`until=status`) a program reports a status: an agent's turn ending, needing the user, failing. Long waits resume across calls as watches. |
 | `rex_session` | List, create, rename, reorder, kill sessions. |
 | `rex_layout` | Focus, zoom, move, swap, rename, close panes and tabs; reorder tabs. |
 | `rex_client` | List connected Rex apps and perform app actions (show a session, switch tabs, font size, sidebar). |
-| `rex_events` | Cursor-based reads from a background event stream, with filters and blocking waits. |
+| `rex_events` | Cursor-based reads from a background event stream, with filters and blocking waits of any length. |
 | `rex_do` | Run init.lua actions, block actions, or Lua scripts. |
 | `rex_api` | List, describe, and call any server or block method. |
 | `rex_code` | Run a JavaScript program that calls the tools above, with in-script `search` and `describe` (code mode). |
@@ -123,8 +123,88 @@ Prompts (shown as `/mcp__rex__<name>` in Claude Code): `rex-guide`,
 last 2000 events in a ring buffer. Each call returns a cursor; passing it back
 returns everything since, and `wait` blocks until an event matches the filter.
 Gaps are reported when a buffer wraps. Idle streams stop after 15 minutes
-unless a subscription pins them. The cursor model is designed so the same
-buffer can back the MCP Events draft when clients adopt it.
+unless a subscription or a blocked wait keeps them. The cursor model is
+designed so the same buffer can back the MCP Events draft when clients adopt
+it.
+
+## Waiting and timeouts
+
+Three layers limit how long a tool call can take, and only the first two
+belong to this server:
+
+1. **The condition's deadline.** `rex_wait timeout` and `rex_events wait`
+   say how long the server keeps waiting for the condition. Both take a
+   duration (`30s`, `10m`) or `none`, which waits until the condition is met,
+   the client cancels, or the Rex server disconnects. There is no cap of the
+   server's own.
+2. **The script's limit.** Inside `rex_code`, the script's `timeout` (default
+   60s, maximum 10m) bounds every tool call the script makes.
+3. **The client's request deadline.** Every MCP client gives a tool call a
+   hard wall-clock limit that no server can extend; it then abandons the
+   call and sends `notifications/cancelled`, which this server honours by
+   stopping the wait and the `rex` process behind it. In Claude Code (read
+   from the 2.1.301 binary) the limit is 60000 ms by default and is set by
+   the `timeout` field (milliseconds) of the server's entry in `.mcp.json`
+   or `claude mcp add --json`, or else by the `MCP_TOOL_TIMEOUT` environment
+   variable of the `claude` process; values under 1000 ms are ignored. It is
+   passed to the MCP SDK as the maximum total time, so this server's
+   progress notifications, which other clients use to reset their timers,
+   do not extend it. A call that ends with a request timeout and no result
+   from this server hit this layer; the server sees only the cancellation.
+
+A wait that must outlast layer 3 is split into resumable calls. `rex_wait`
+takes `return_after`: the server starts the wait as a **watch**, blocks for
+at most `return_after`, and returns `{pending: true, watch: "w3", ...}` with
+the last status seen. The watch keeps running on the server until its own
+`timeout`. Later calls `rex_wait watch=w3 return_after=45s` resume it; the
+one that finds it finished gets the full result, which stays readable for 10
+minutes. A watch nobody resumes for 15 minutes is cancelled; `cancel=true`
+cancels one now and `list=true` shows them all. `rex_events` is resumable by
+construction: pass the cursor along and nothing between calls is lost.
+
+### Waiting for a program's status
+
+`rex_wait until=status` waits for the pane's program to report a state
+through the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
+(OSC 7501), which Claude Code and other agents emit. The states are `idle`
+(at rest, waiting for the next instruction), `working`, `done` (finished and
+not yet seen), `blocked` (needs the user: `kind` is `permission`,
+`question`, or `auth`), and `error`. By default the wait ends on any state
+but `working`; `states` narrows it. Message updates that keep the state
+`working` never end a wait. The process exiting (`outcome: exited`, with
+`exit_code`), the record being removed (`removed`), and the pane closing
+(`closed`) end the wait too, because no further status can come.
+
+The server subscribes to the session's events before it reads the current
+records, so a transition between the read and the first poll is still in
+the buffer; a state that already matches returns at once with
+`already: true`. To wait for the *next* completion after sending a prompt,
+take a `rex_events` cursor first and pass it as `cursor`: only changes after
+it count and the current state is not consulted, so the `idle` left over
+from the previous turn cannot end the wait early. `record` selects a status
+record id (default the root record, `*` for any).
+
+```text
+rex_events  session=S                                  → cursor 41
+rex_send    block=B text="fix the tests" enter=true
+rex_wait    target=B until=status cursor=41 timeout=20m return_after=45s
+            → {pending: true, watch: "w1", last_status: {state: "working", msg: "running go test"}}
+rex_wait    watch=w1 return_after=45s
+            → {ended: true, outcome: "status", state: "blocked", record: {kind: "permission", msg: "Allow Bash?"}}
+```
+
+Short forms: `rex_wait target=B until=status timeout=30s` (one call, under
+the client deadline) and `rex_wait target=B` (process exit, unchanged from
+earlier versions: `ended`, `exit_code`, `timed_out`, `payload`). The same
+tools are available in `rex_code` as `rex.wait` and `rex.events`;
+`describe("rex.wait")` shows the arguments.
+
+Limits worth knowing: 32 watches per server; the event buffer holds 2000
+events per session, and a wait that finds a gap re-reads the current state
+instead of trusting the stream; a `rex events` stream that dies is
+restarted and the state re-read, and a wait gives up after three failures
+in a row. `until=status` needs a terminal pane and full event delivery from
+the Rex server; it says nothing about programs that do not report status.
 
 ## Development
 
