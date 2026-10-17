@@ -1,0 +1,24 @@
+# Toolchain for rex-mcp-server. `mise install` fetches it and `mise tasks`
+# lists the project tasks. The `rex` CLI itself comes with the Rex app and is
+# not installed from here.
+[tools]
+go = "1.27" # matches the go directive in go.mod
+
+[tasks.build]
+description = "Build bin/rex-mcp"
+run = "make build"
+
+[tasks.test]
+description = "Unit tests; the integration test runs when a Rex server answers"
+run = "go test -count=1 ./..."
+
+[tasks.lint]
+description = "gofmt and go vet"
+run = [
+  "test -z \"$(gofmt -l .)\" || { gofmt -l .; exit 1; }",
+  "go vet ./...",
+]
+
+[tasks.run-http]
+description = "Serve on 127.0.0.1:8765 with info logging"
+run = "make run-http"

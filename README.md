@@ -128,11 +128,20 @@ buffer can back the MCP Events draft when clients adopt it.
 
 ## Development
 
+`mise.toml` declares the toolchain: `mise install` fetches the Go version
+that go.mod asks for, then
+
 ```sh
-make build        # bin/rex-mcp
-make test         # unit tests; the integration test runs when a Rex server answers
-make run-http     # serve on 127.0.0.1:8765 with info logging
+mise run build    # bin/rex-mcp (make build)
+mise run test     # unit tests; the integration test runs when a Rex server answers
+mise run lint     # gofmt and go vet
+mise run run-http # serve on 127.0.0.1:8765 with info logging
 ```
+
+The `make` targets behind them work with any matching Go. `flake.nix`
+offers the same through Nix (`nix develop`, `nix build`, `nix run`); it was
+written without a Nix installation to test it on, so expect to fill in the
+`vendorHash` it asks for on the first build.
 
 The integration test (`internal/server/integration_test.go`) creates a scratch
 session named `mcp-test-*`, exercises every tool, resource, and prompt against
