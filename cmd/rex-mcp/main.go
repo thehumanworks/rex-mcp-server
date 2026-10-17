@@ -53,23 +53,14 @@ func main() {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
 
-	// REX_SESSION and REX_BLOCK describe the pane this process runs in, on
-	// the local server. When -server points the whole MCP server at another
-	// host they would be wrong there, so only explicit -session/-block apply.
 	envSession, envBlock := server.EnvLocation()
-	if *rexServer != "" && (envSession != "" || envBlock != "") && *session == "" && *block == "" {
+	loc := resolveLocation(*rexServer, *session, *block, envSession, envBlock)
+	if loc.ignoredEnv {
 		logger.Info("ignoring REX_SESSION and REX_BLOCK: they belong to the local server, not to -server", "server", *rexServer)
-	} else {
-		if *session == "" {
-			*session = envSession
-		}
-		if *block == "" {
-			*block = envBlock
-		}
 	}
 
 	cli := &rexcli.Client{Bin: *rexBin, Server: *rexServer, Timeout: *rexTimeout, Logger: logger}
-	srv := server.New(server.Config{Rex: cli, Session: *session, Block: *block, Version: version, CodeMode: *codeMode, Logger: logger})
+	srv := server.New(server.Config{Rex: cli, Session: loc.session, Block: loc.block, Version: version, CodeMode: *codeMode, Logger: logger})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -104,4 +95,30 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// location is the default session and pane the tools use.
+type location struct {
+	session, block string
+	ignoredEnv     bool // REX_SESSION/REX_BLOCK were present but not used
+}
+
+// resolveLocation combines the -session/-block flags with REX_SESSION and
+// REX_BLOCK. The variables describe the pane this process runs in, on the
+// local server. When -server points the whole MCP server at another host
+// they would be wrong there, so neither is inherited: only explicit flags
+// apply, each on its own.
+func resolveLocation(server, flagSession, flagBlock, envSession, envBlock string) location {
+	loc := location{session: flagSession, block: flagBlock}
+	if server != "" {
+		loc.ignoredEnv = envSession != "" || envBlock != ""
+		return loc
+	}
+	if loc.session == "" {
+		loc.session = envSession
+	}
+	if loc.block == "" {
+		loc.block = envBlock
+	}
+	return loc
 }

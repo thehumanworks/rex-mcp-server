@@ -66,7 +66,7 @@ func addTool[In any](s *Server, t *mcp.Tool, h mcp.ToolHandlerFor[In, any]) {
 func codeDescription() string {
 	return fmt.Sprintf(`Run JavaScript that drives Rex. The code is the body of an async function in a sandbox (no network, filesystem, timers, or imports); only its return value and console output come back, so filter and summarise data in code instead of returning it raw.
 
-Tools are async methods on the global `+"`%s`"+`, each taking one object argument: whoami, inspect, hosts, run, capture, send, wait, session, layout, client, events, do, api. Example: `+"`const r = await %s.run({argv: [\"ls\"], wait: \"10s\"}); return r.exit_code;`"+`. Independent calls run in parallel with Promise.all. A failed call throws an Error with the tool's message; catch it when a fallback exists.
+Tools are async methods on the global `+"`%s`"+`, each taking one object argument: whoami, inspect, hosts, run, capture, send, wait, session, layout, client, events, do, api. Example: `+"`const r = await %s.run({command: [\"ls\"], wait: \"10s\"}); return r.exit_code;`"+`. Independent calls run in parallel with Promise.all. A failed call throws an Error with the tool's message; catch it when a fallback exists.
 
 Discover from inside the script, not from memory: `+"`await search(\"what you need\")`"+` returns matching tools, server API methods (api.*), and pane methods (block.*) with paths; `+"`await describe(path)`"+` returns TypeScript types and how to call it (describe(\"%s\") lists every tool). The result of describe is data to read; print it with console.log or return it, then write the next script.
 

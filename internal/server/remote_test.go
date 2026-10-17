@@ -430,3 +430,53 @@ func TestCodeModeRemote(t *testing.T) {
 		t.Error("remote call from script saw REX_SESSION")
 	}
 }
+
+// TestConfiguredRemoteServer covers -server at startup: the default client
+// talks to another host, so its rex processes must not see the local pane's
+// variables, while explicit -session/-block flags still act as defaults.
+func TestConfiguredRemoteServer(t *testing.T) {
+	cli, f := newFake(t)
+	cli.Server = fakeHostOK
+	cs := connect(t, Config{Rex: cli, Session: "session:r", Block: "block:r"})
+
+	call(t, cs, "rex_capture", map[string]any{"include_process": false})
+	c := f.one()
+	if c.Server != fakeHostOK || c.joined() != "capture -s session:r -b block:r --trim --unwrap" {
+		t.Errorf("configured defaults: %+v", c)
+	}
+	if len(c.Env) != 0 {
+		t.Errorf("default client leaked local variables to %s: %v", fakeHostOK, c.Env)
+	}
+
+	// Naming the configured host explicitly is the same, local-to-it call.
+	f.reset()
+	call(t, cs, "rex_capture", map[string]any{"server": fakeHostOK, "include_process": false})
+	if c := f.one(); c.joined() != "capture -s session:r -b block:r --trim --unwrap" || len(c.Env) != 0 {
+		t.Errorf("explicit configured host: %+v", c)
+	}
+	who := call(t, cs, "rex_whoami", nil)
+	if d := who["tool_defaults"].(map[string]any); d["server"] != fakeHostOK || d["session"] != "session:r" || who["remote"] != nil {
+		t.Errorf("whoami: %v", who)
+	}
+
+	// A third host gets neither the flags nor the environment.
+	f.reset()
+	if msg := callErr(t, cs, "rex_capture", map[string]any{"server": "attic", "session": "session:a", "block": "block:a"}); !strings.Contains(msg, `"attic" is not a saved host`) {
+		t.Errorf("third host: %s", msg)
+	}
+	if c := f.calls()[0]; c.Server != "attic" || len(c.Env) != 0 {
+		t.Errorf("third host call: %+v", c)
+	}
+
+	// Without flags there is no default at all, and still no environment.
+	cli2, f2 := newFake(t)
+	cli2.Server = fakeHostOK
+	cs2 := connect(t, Config{Rex: cli2})
+	call(t, cs2, "rex_inspect", nil)
+	if c := f2.one(); c.joined() != "ls --json" || c.Server != fakeHostOK || len(c.Env) != 0 {
+		t.Errorf("no-flag startup: %+v", c)
+	}
+	if !strings.Contains(cs2.InitializeResult().Instructions, "no default location") {
+		t.Error("instructions should say there is no default location")
+	}
+}

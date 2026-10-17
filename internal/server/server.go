@@ -90,6 +90,11 @@ func New(cfg Config) *Server {
 	if !ValidCodeMode(cfg.CodeMode) {
 		panic("unknown code mode " + cfg.CodeMode)
 	}
+	if cfg.Rex.Server != "" {
+		// The whole server talks to another host: the rex processes it
+		// starts must not see the local pane's REX_SESSION and REX_BLOCK.
+		cfg.Rex = cfg.Rex.WithoutEnv(localEnv...)
+	}
 	s := &Server{cfg: cfg, rex: cfg.Rex, log: cfg.Logger, docs: strings.TrimRight(cfg.DocsBase, "/"), subs: map[string]func(){}}
 	s.hub = events.New(s.startEvents, events.Options{Logger: cfg.Logger})
 	s.hub.OnEvent = s.onEvent
