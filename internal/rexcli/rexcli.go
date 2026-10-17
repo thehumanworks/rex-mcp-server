@@ -28,7 +28,9 @@ type Client struct {
 	Server string
 	// Timeout is passed as --timeout. Zero keeps rex's default (10s).
 	Timeout time.Duration
-	// ExecTimeout bounds a whole non-streaming command. Zero means 60s.
+	// ExecTimeout bounds a whole non-streaming command. Zero means 60s. A
+	// negative value removes the bound: the command runs until it exits or
+	// ctx ends, which is what callers of rex wait without --for need.
 	ExecTimeout time.Duration
 	// Env is appended to the process environment.
 	Env []string
@@ -49,7 +51,13 @@ type Error struct {
 	// Message is the text after "Error: " on the first such line of stderr,
 	// or the whole trimmed stderr when there is no such line.
 	Message string
+	// Err is the context error when the command ended because its context
+	// was cancelled or its deadline passed, so errors.Is works on it.
+	Err error
 }
+
+// Unwrap returns the context error behind a cancelled or timed-out command.
+func (e *Error) Unwrap() error { return e.Err }
 
 func (e *Error) Error() string {
 	if e.Message != "" {
@@ -149,8 +157,11 @@ func (c *Client) RunInput(ctx context.Context, stdin []byte, args ...string) ([]
 	if timeout == 0 {
 		timeout = 60 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 
 	cmd := c.Command(ctx, args...)
 	if stdin != nil {
@@ -168,7 +179,10 @@ func (c *Client) RunInput(ctx context.Context, stdin []byte, args ...string) ([]
 		return stdout.Bytes(), nil
 	}
 	if ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return stdout.Bytes(), &Error{Args: args, ExitCode: -1, Stdout: stdout.String(), Stderr: stderr.String(), Message: fmt.Sprintf("command did not finish within %s", timeout)}
+		return stdout.Bytes(), &Error{Args: args, ExitCode: -1, Stdout: stdout.String(), Stderr: stderr.String(), Message: fmt.Sprintf("command did not finish within %s", timeout), Err: ctx.Err()}
+	}
+	if ctx.Err() != nil {
+		return stdout.Bytes(), &Error{Args: args, ExitCode: -1, Stdout: stdout.String(), Stderr: stderr.String(), Message: "cancelled: " + ctx.Err().Error(), Err: ctx.Err()}
 	}
 	code := -1
 	var exitErr *exec.ExitError

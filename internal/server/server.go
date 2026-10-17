@@ -68,6 +68,12 @@ type Server struct {
 	hostsMu    sync.Mutex
 	hostsCache []string // saved host labels, for error hints
 	hostsAt    time.Time
+
+	watchMu   sync.Mutex
+	watches   map[string]*watch // resumable waits by id
+	watchSeq  int
+	stop      chan struct{} // closed by Close
+	closeOnce sync.Once
 }
 
 // New builds the server and registers every tool, resource, and prompt.
@@ -95,9 +101,10 @@ func New(cfg Config) *Server {
 		// starts must not see the local pane's REX_SESSION and REX_BLOCK.
 		cfg.Rex = cfg.Rex.WithoutEnv(localEnv...)
 	}
-	s := &Server{cfg: cfg, rex: cfg.Rex, log: cfg.Logger, docs: strings.TrimRight(cfg.DocsBase, "/"), subs: map[string]func(){}}
+	s := &Server{cfg: cfg, rex: cfg.Rex, log: cfg.Logger, docs: strings.TrimRight(cfg.DocsBase, "/"), subs: map[string]func(){}, watches: map[string]*watch{}, stop: make(chan struct{})}
 	s.hub = events.New(s.startEvents, events.Options{Logger: cfg.Logger})
 	s.hub.OnEvent = s.onEvent
+	go s.reapWatches(s.stop)
 
 	s.mcp = mcp.NewServer(&mcp.Implementation{
 		Name:        "rex",
@@ -131,8 +138,14 @@ func (s *Server) Run(ctx context.Context, t mcp.Transport) error {
 	return s.mcp.Run(ctx, t)
 }
 
-// Close stops background event streams.
-func (s *Server) Close() { s.hub.Close() }
+// Close stops background event streams and watches.
+func (s *Server) Close() {
+	s.closeOnce.Do(func() {
+		close(s.stop)
+		s.closeWatches()
+		s.hub.Close()
+	})
+}
 
 func (s *Server) instructions() string {
 	loc := "REX_SESSION and REX_BLOCK are not set for this server, so there is no default location. Pass session and block explicitly, or call rex_whoami and rex_inspect to find them."
@@ -148,7 +161,7 @@ func (s *Server) instructions() string {
 	case CodeModeOn:
 		code = "## Scripting\n\n`rex_code` runs JavaScript that calls these same tools as `rex.<name>(args)` (for example `rex.capture`, `rex.run`) with `await`, and discovers more with `await search(\"...\")` and `await describe(\"api.session.view\")`. Prefer it when a task needs several calls: inspect then act, loop over panes, wait and verify. Single actions can use the tools directly."
 	case CodeModeOnly:
-		code = "## Scripting\n\nEverything happens through `rex_code`: it runs JavaScript in which the Rex tools are async methods on `rex` (`await rex.inspect({})`, `await rex.run({argv: [\"ls\"]})`). Start by calling `await describe(\"rex\")` to see the tool signatures, or `await search(\"what you need\")` to find a tool or server API method, then write the script that does the work and returns a summary. Tool names in the text below (rex_inspect, rex_run, ...) are the methods rex.inspect, rex.run, and so on."
+		code = "## Scripting\n\nEverything happens through `rex_code`: it runs JavaScript in which the Rex tools are async methods on `rex` (`await rex.inspect({})`, `await rex.run({command: [\"ls\"]})`). Start by calling `await describe(\"rex\")` to see the tool signatures, or `await search(\"what you need\")` to find a tool or server API method, then write the script that does the work and returns a summary. Tool names in the text below (rex_inspect, rex_run, ...) are the methods rex.inspect, rex.run, and so on."
 	}
 	out := strings.ReplaceAll(instructions, "{{LOCATION}}", loc)
 	return strings.ReplaceAll(out, "{{CODEMODE}}", code)

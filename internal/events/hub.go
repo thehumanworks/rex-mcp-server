@@ -63,10 +63,11 @@ type Starter func(ctx context.Context, scope Scope) (out io.ReadCloser, wait fun
 
 // Hub manages streams.
 type Hub struct {
-	start    Starter
-	capacity int
-	idle     time.Duration
-	logger   *slog.Logger
+	start     Starter
+	capacity  int
+	idle      time.Duration
+	reapEvery time.Duration
+	logger    *slog.Logger
 
 	// OnEvent, when set, is called for every event on every stream. It runs on
 	// the stream's reader goroutine and must not block.
@@ -83,8 +84,10 @@ type Options struct {
 	Capacity int
 	// Idle is how long an unpinned stream stays alive after its last read.
 	// Zero means 15 minutes.
-	Idle   time.Duration
-	Logger *slog.Logger
+	Idle time.Duration
+	// ReapEvery is how often idle streams are checked. Zero means a minute.
+	ReapEvery time.Duration
+	Logger    *slog.Logger
 }
 
 // New returns a Hub that starts streams with start.
@@ -95,10 +98,13 @@ func New(start Starter, opts Options) *Hub {
 	if opts.Idle <= 0 {
 		opts.Idle = 15 * time.Minute
 	}
+	if opts.ReapEvery <= 0 {
+		opts.ReapEvery = time.Minute
+	}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	h := &Hub{start: start, capacity: opts.Capacity, idle: opts.Idle, logger: opts.Logger, streams: map[string]*stream{}}
+	h := &Hub{start: start, capacity: opts.Capacity, idle: opts.Idle, reapEvery: opts.ReapEvery, logger: opts.Logger, streams: map[string]*stream{}}
 	go h.reap()
 	return h
 }
@@ -113,6 +119,7 @@ type stream struct {
 	err     error // set when the stream ended
 	ended   bool
 	pins    int
+	waiters int // Poll calls currently blocked on this stream
 	lastUse time.Time
 	started time.Time
 	cancel  func()
@@ -167,8 +174,9 @@ func (h *Hub) Pin(ctx context.Context, scope Scope) (unpin func(), err error) {
 // Poll returns matching events with seq >= since. If since is nil, the poll
 // starts at the current head, so only events arriving during wait are
 // returned. If wait is positive and nothing matches yet, Poll blocks until a
-// matching event arrives, wait elapses, or ctx ends. max bounds the number of
-// events returned; zero means 100.
+// matching event arrives, wait elapses, the stream ends, or ctx ends; a
+// negative wait blocks with no time limit. max bounds the number of events
+// returned; zero means 100.
 func (h *Hub) Poll(ctx context.Context, scope Scope, since *uint64, wait time.Duration, match func(Event) bool, max int) (Result, error) {
 	if max <= 0 {
 		max = 100
@@ -189,10 +197,19 @@ func (h *Hub) Poll(ctx context.Context, scope Scope, since *uint64, wait time.Du
 		cursor = *since
 	}
 	s.lastUse = time.Now()
+	// A blocked Poll keeps the stream alive however long it waits; idle
+	// reaping only counts time since the last Poll returned.
+	s.waiters++
+	defer func() {
+		s.mu.Lock()
+		s.waiters--
+		s.lastUse = time.Now()
+		s.mu.Unlock()
+	}()
 	for {
 		res := s.collectLocked(cursor, match, max)
 		res.Started = started
-		if len(res.Events) > 0 || s.ended || wait <= 0 {
+		if len(res.Events) > 0 || s.ended || wait == 0 {
 			if s.ended && s.err != nil {
 				res.StreamError = s.err.Error()
 			}
@@ -409,7 +426,7 @@ func (s *stream) read(out io.ReadCloser, wait func() error) {
 }
 
 func (h *Hub) reap() {
-	t := time.NewTicker(time.Minute)
+	t := time.NewTicker(h.reapEvery)
 	defer t.Stop()
 	for range t.C {
 		h.mu.Lock()
@@ -420,7 +437,7 @@ func (h *Hub) reap() {
 		now := time.Now()
 		for key, s := range h.streams {
 			s.mu.Lock()
-			idle := s.pins == 0 && now.Sub(s.lastUse) > h.idle
+			idle := s.pins == 0 && s.waiters == 0 && now.Sub(s.lastUse) > h.idle
 			s.mu.Unlock()
 			if idle {
 				delete(h.streams, key)
