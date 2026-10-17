@@ -44,6 +44,7 @@ type created struct {
 }
 
 type runOut struct {
+	Server    string   `json:"server,omitempty"`
 	Session   string   `json:"session"`
 	WindowID  string   `json:"window_id,omitempty"`
 	BlockID   string   `json:"block_id"`
@@ -71,8 +72,12 @@ func (s *Server) registerRun() {
 		Annotations: additive,
 		InputSchema: schema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runIn) (*mcp.CallToolResult, any, error) {
-		cli := s.cli(in.Server)
-		session := s.sessionOr(in.Session)
+		tg := s.target(in.Server)
+		cli := tg.cli
+		session, err := tg.sessionArg(in.Session)
+		if err != nil {
+			return nil, nil, err
+		}
 		keepOpen := len(in.Command) > 0
 		if in.KeepOpen != nil {
 			keepOpen = *in.KeepOpen
@@ -117,7 +122,7 @@ func (s *Server) registerRun() {
 				args = append(args, "--json")
 			} else {
 				args = []string{"run"}
-				args = append(args, s.scopeArgs(session, in.Window)...)
+				args = append(args, tg.scopeArgs(session, in.Window)...)
 				args = append(args, flag("-c", in.Cwd)...)
 				if keepOpen {
 					args = append(args, "--keep-open")
@@ -130,9 +135,13 @@ func (s *Server) registerRun() {
 				args = append(args, "--json")
 			}
 		case "split":
+			anchor, err := tg.blockArg(in.Anchor)
+			if err != nil {
+				return nil, nil, fmt.Errorf("anchor is required for a split on %s: %w", tg.label(), err)
+			}
 			args = []string{"split"}
-			args = append(args, s.scopeArgs(session, in.Window)...)
-			args = append(args, flag("-b", s.blockOr(in.Anchor))...)
+			args = append(args, tg.scopeArgs(session, in.Window)...)
+			args = append(args, flag("-b", anchor)...)
 			if in.Direction != "" {
 				args = append(args, "--split="+in.Direction)
 			}
@@ -159,9 +168,12 @@ func (s *Server) registerRun() {
 
 		var c created
 		if err := cli.RunJSON(ctx, &c, args...); err != nil {
-			return nil, nil, toolErr(err)
+			return nil, nil, tg.toolErr(ctx, err)
 		}
 		out := runOut{Session: session, WindowID: c.WindowID, BlockIDs: c.BlockIDs, Revision: c.Revision, Command: in.Command}
+		if tg.remote {
+			out.Server = tg.server
+		}
 		if len(c.BlockIDs) > 0 {
 			out.BlockID = c.BlockIDs[0]
 		}
@@ -215,10 +227,20 @@ func (s *Server) registerCapture() {
 		Annotations: readOnly,
 		InputSchema: schema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in captureIn) (*mcp.CallToolResult, any, error) {
-		cli := s.cli(in.Server)
+		tg := s.target(in.Server)
+		cli := tg.cli
+		session, err := tg.sessionArg(in.Session)
+		if err != nil {
+			return nil, nil, err
+		}
+		block, err := tg.blockArg(in.Block)
+		if err != nil {
+			return nil, nil, err
+		}
+		scope := append(flag("-s", session), flag("-w", in.Window)...)
 		args := []string{"capture"}
-		args = append(args, s.scopeArgs(in.Session, in.Window)...)
-		args = append(args, flag("-b", s.blockOr(in.Block))...)
+		args = append(args, scope...)
+		args = append(args, flag("-b", block)...)
 		if in.Format != "" && in.Format != "text" {
 			args = append(args, "--format="+in.Format)
 		}
@@ -227,21 +249,21 @@ func (s *Server) registerCapture() {
 		}
 		raw, err := cli.Run(ctx, args...)
 		if err != nil {
-			return nil, nil, toolErr(err)
+			return nil, nil, tg.toolErr(ctx, err)
 		}
 		max := in.MaxBytes
 		if max == 0 {
 			max = 64 * 1024
 		}
 		screen, truncated := truncateBytes(string(raw), max)
-		info := map[string]any{"format": firstNonEmpty(in.Format, "text"), "lines": strings.Count(screen, "\n"), "truncated": truncated}
-		if b := s.blockOr(in.Block); b != "" {
-			info["block"] = b
+		info := tg.annotate(map[string]any{"format": firstNonEmpty(in.Format, "text"), "lines": strings.Count(screen, "\n"), "truncated": truncated})
+		if block != "" {
+			info["block"] = block
 		}
 		if in.IncludeProcess == nil || *in.IncludeProcess {
 			pargs := []string{"block", "call"}
-			pargs = append(pargs, s.scopeArgs(in.Session, in.Window)...)
-			pargs = append(pargs, flag("-b", s.blockOr(in.Block))...)
+			pargs = append(pargs, scope...)
+			pargs = append(pargs, flag("-b", block)...)
 			pargs = append(pargs, "process")
 			praw, perr := cli.Run(ctx, pargs...)
 			if perr != nil {
@@ -299,16 +321,25 @@ func (s *Server) registerSend() {
 		if in.Text == "" && len(in.Keys) == 0 && !in.Enter {
 			return nil, nil, fmt.Errorf("nothing to send: give text, enter, or keys")
 		}
-		block := s.blockOr(in.Block)
-		if in.Block == "" && s.cfg.Block != "" {
+		tg := s.target(in.Server)
+		if in.Block == "" && !tg.remote && s.cfg.Block != "" {
 			return nil, nil, fmt.Errorf("refusing to send input to the agent's own pane %s; pass block explicitly", s.cfg.Block)
 		}
-		cli := s.cli(in.Server)
-		scope := append(s.scopeArgs(in.Session, in.Window), flag("-b", block)...)
-		sent := map[string]any{"block": block}
+		session, err := tg.sessionArg(in.Session)
+		if err != nil {
+			return nil, nil, err
+		}
+		block, err := tg.blockArg(in.Block)
+		if err != nil {
+			return nil, nil, err
+		}
+		cli := tg.cli
+		scope := append(flag("-s", session), flag("-w", in.Window)...)
+		scope = append(scope, flag("-b", block)...)
+		sent := tg.annotate(map[string]any{"block": block})
 		if in.Text != "" {
 			if _, err := cli.RunInput(ctx, []byte(in.Text), append([]string{"send"}, scope...)...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			sent["text"] = in.Text
 		}
@@ -321,7 +352,7 @@ func (s *Server) registerSend() {
 			args = append(args, flag("--action", in.KeyAction)...)
 			args = append(args, keys...)
 			if _, err := cli.Run(ctx, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			sent["keys"] = keys
 		}
@@ -359,6 +390,7 @@ type waitIn struct {
 }
 
 type waitOut struct {
+	Server   string          `json:"server,omitempty"`
 	Target   string          `json:"target"`
 	Ended    bool            `json:"ended"`
 	TimedOut bool            `json:"timed_out,omitempty"`
@@ -381,11 +413,22 @@ func (s *Server) registerWait() {
 		if d > time.Hour {
 			d = time.Hour
 		}
-		target := s.blockOr(in.Target)
+		tg := s.target(in.Server)
+		target := tg.blockOr(in.Target)
 		if target == "" {
+			if tg.remote {
+				return nil, nil, fmt.Errorf("target is required when server is set: the caller's pane belongs to the local server, not to %s", tg.label())
+			}
 			return nil, nil, fmt.Errorf("target is required when the server has no default pane")
 		}
-		w := s.waitFor(ctx, s.cli(in.Server), s.sessionOr(in.Session), in.Window, target, d)
+		session, err := tg.sessionArg(in.Session)
+		if err != nil {
+			return nil, nil, err
+		}
+		w := s.waitFor(ctx, tg.cli, session, in.Window, target, d)
+		if tg.remote {
+			w.Server = tg.server
+		}
 		return jsonResult(w), nil, nil
 	})
 }

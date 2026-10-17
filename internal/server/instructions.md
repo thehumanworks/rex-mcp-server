@@ -10,7 +10,7 @@ Rex is a terminal multiplexer. A **session** holds **windows** (tabs); a window 
 - "The focused pane" or "the current tab": call `rex_inspect` on the session the user is viewing and use `active_window_id` and that window's `focused_block_id`.
 - A named session, tab, or pane: find it with `rex_inspect` and use its full ID. Labels and ID suffixes can match more than one resource.
 - A tool that reports "not found": the inherited IDs may be stale. Call `rex_whoami`.
-- Another machine: pass `server` (a host label from `rex_inspect what=hosts`).
+- Another machine: pass `server`, a saved host label from `rex_hosts`, on every call. Nothing carries over from the caller's own session or pane: list sessions there with `rex_inspect what=sessions server=<label>` or create one with `rex_session action=create server=<label> cwd=<path on that machine>`, then pass `session` and `block` explicitly. Paths and programs are the remote machine's.
 
 ## Name the session
 

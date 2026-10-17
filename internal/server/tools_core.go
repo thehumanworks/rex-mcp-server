@@ -15,6 +15,7 @@ import (
 func (s *Server) registerTools() {
 	s.registerWhoami()
 	s.registerInspect()
+	s.registerHosts()
 	s.registerRun()
 	s.registerCapture()
 	s.registerSend()
@@ -44,11 +45,18 @@ func (s *Server) registerWhoami() {
 		Description: "Report the connected Rex server, the caller's identity, and the caller's own session, window, and pane. Only IDs that exist on the server are reported, so use this when inherited IDs may be stale.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in whoamiIn) (*mcp.CallToolResult, any, error) {
+		tg := s.target(in.Server)
 		var who map[string]any
-		if err := s.cli(in.Server).RunJSON(ctx, &who, "whoami", "--json"); err != nil {
-			return nil, nil, toolErr(err)
+		if err := tg.cli.RunJSON(ctx, &who, "whoami", "--json"); err != nil {
+			return nil, nil, tg.toolErr(ctx, err)
 		}
 		out := map[string]any{"whoami": who}
+		if tg.remote {
+			out["remote"] = true
+			out["tool_defaults"] = map[string]any{"server": tg.server}
+			out["note"] = "This is another host. The caller's session and pane are on the local server and do not apply here: pass session and block explicitly, and pass server=" + tg.server + " on every call."
+			return jsonResult(out), nil, nil
+		}
 		defaults := map[string]any{}
 		if s.cfg.Session != "" {
 			defaults["session"] = s.cfg.Session
@@ -141,7 +149,8 @@ func (s *Server) registerInspect() {
 		Annotations: readOnly,
 		InputSchema: schema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in inspectIn) (*mcp.CallToolResult, any, error) {
-		cli := s.cli(in.Server)
+		tg := s.target(in.Server)
+		cli := tg.cli
 		what := in.What
 		if what == "" || what == "auto" {
 			switch {
@@ -149,7 +158,7 @@ func (s *Server) registerInspect() {
 				what = "block"
 			case in.Window != "":
 				what = "window"
-			case s.sessionOr(in.Session) != "":
+			case tg.sessionOr(in.Session) != "":
 				what = "session"
 			default:
 				what = "sessions"
@@ -159,11 +168,20 @@ func (s *Server) registerInspect() {
 		case "sessions":
 			var v any
 			if err := cli.RunJSON(ctx, &v, "ls", "--json"); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
+			}
+			if tg.remote {
+				if m, ok := v.(map[string]any); ok {
+					m["server"] = tg.server
+					m["hint"] = "Pass server=" + tg.server + " with one of these session_ids to later calls."
+				}
 			}
 			return jsonResult(v), nil, nil
 		case "session":
-			sel := s.sessionOr(in.Session)
+			sel, err := tg.sessionArg(in.Session)
+			if err != nil {
+				return nil, nil, err
+			}
 			args := []string{"session", "inspect"}
 			if sel != "" {
 				args = append(args, sel)
@@ -171,41 +189,54 @@ func (s *Server) registerInspect() {
 			args = append(args, "--json")
 			raw, err := cli.Run(ctx, args...)
 			if err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			var si sessionInspect
 			if err := json.Unmarshal(raw, &si); err != nil {
 				return nil, nil, fmt.Errorf("decode session: %w", err)
 			}
-			sum := s.summarize(si)
+			sum := s.summarize(si, tg)
 			if in.WithProcess {
 				s.attachProcesses(ctx, cli, sum)
 			}
-			out := map[string]any{"summary": sum}
+			out := tg.annotate(map[string]any{"summary": sum})
 			if in.Full {
 				out["raw"] = rawOrText(raw)
 			}
 			return jsonResult(out), nil, nil
 		case "window":
-			args := append([]string{"window", "inspect"}, s.scopeArgs(in.Session, "")...)
+			sel, err := tg.sessionArg(in.Session)
+			if err != nil {
+				return nil, nil, err
+			}
+			args := append([]string{"window", "inspect"}, flag("-s", sel)...)
 			if in.Window != "" {
 				args = append(args, in.Window)
 			}
 			args = append(args, "--json")
 			raw, err := cli.Run(ctx, args...)
 			if err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return jsonResult(rawOrText(raw)), nil, nil
 		case "block":
-			args := append([]string{"block", "inspect"}, s.scopeArgs(in.Session, in.Window)...)
-			if b := s.blockOr(in.Block); b != "" {
+			sel, err := tg.sessionArg(in.Session)
+			if err != nil {
+				return nil, nil, err
+			}
+			b, err := tg.blockArg(in.Block)
+			if err != nil {
+				return nil, nil, err
+			}
+			args := append([]string{"block", "inspect"}, flag("-s", sel)...)
+			args = append(args, flag("-w", in.Window)...)
+			if b != "" {
 				args = append(args, b)
 			}
 			args = append(args, "--json")
 			raw, err := cli.Run(ctx, args...)
 			if err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			var bi struct {
 				SessionID string         `json:"session_id"`
@@ -237,13 +268,13 @@ func (s *Server) registerInspect() {
 			}
 			var v any
 			if err := cli.RunJSON(ctx, &v, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return jsonResult(v), nil, nil
 		case "block_types":
 			raw, err := cli.Run(ctx, "block", "types", "--json")
 			if err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			if in.Full {
 				return jsonResult(rawOrText(raw)), nil, nil
@@ -267,12 +298,13 @@ func (s *Server) registerInspect() {
 		case "server":
 			var v any
 			if err := cli.RunJSON(ctx, &v, "server", "status", "--json"); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return jsonResult(v), nil, nil
 		case "hosts":
+			// The hosts list is the caller's own, whichever server is named.
 			var v any
-			if err := cli.RunJSON(ctx, &v, "hosts", "--json"); err != nil {
+			if err := s.rex.RunJSON(ctx, &v, "hosts", "--json"); err != nil {
 				return nil, nil, toolErr(err)
 			}
 			return jsonResult(v), nil, nil
@@ -281,7 +313,7 @@ func (s *Server) registerInspect() {
 	})
 }
 
-func (s *Server) summarize(si sessionInspect) *sessionSummary {
+func (s *Server) summarize(si sessionInspect, tg target) *sessionSummary {
 	sum := &sessionSummary{SessionID: si.SessionID, Label: si.Label, Revision: si.Revision, ActiveWindowID: si.ActiveWindowID}
 	for i, w := range si.Windows {
 		ws := windowSummary{Index: i + 1, WindowID: w.WindowID, Label: w.Label, Active: w.WindowID == si.ActiveWindowID, FocusedBlockID: w.FocusedBlockID, Blocks: []blockSummary{}}
@@ -293,7 +325,7 @@ func (s *Server) summarize(si sessionInspect) *sessionSummary {
 					Flavor:   b.Flavor,
 					Focused:  b.BlockID == w.FocusedBlockID,
 					Floating: layer.Kind != "tiled",
-					You:      b.BlockID == s.cfg.Block,
+					You:      !tg.remote && b.BlockID == s.cfg.Block,
 				})
 			}
 		}

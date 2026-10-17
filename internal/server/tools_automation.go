@@ -45,14 +45,18 @@ type eventOut struct {
 }
 
 func (s *Server) scopeFor(in eventsIn) (events.Scope, error) {
-	sc := events.Scope{Server: in.Server}
+	tg := s.target(in.Server)
+	sc := events.Scope{Server: tg.server}
 	switch in.Scope {
 	case "all":
 		sc.All = true
 	case "server":
 	case "session", "":
-		sc.Session = s.sessionOr(in.Session)
+		sc.Session = tg.sessionOr(in.Session)
 		if sc.Session == "" {
+			if tg.remote {
+				return sc, fmt.Errorf("scope=session needs a session when server is set: the caller's session belongs to the local server, not to %s. Use scope=server, or name a session there", tg.label())
+			}
 			return sc, fmt.Errorf("scope=session needs a session; none is known for this caller")
 		}
 	default:
@@ -70,7 +74,7 @@ func (s *Server) startEvents(ctx context.Context, scope events.Scope) (io.ReadCl
 	case scope.All:
 		args = append(args, "--all")
 	}
-	st, err := s.cli(scope.Server).Start(ctx, args...)
+	st, err := s.target(scope.Server).cli.Start(ctx, args...)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -191,7 +195,8 @@ func (s *Server) registerDo() {
 		if in.Action != "" && in.Script != "" {
 			return nil, nil, fmt.Errorf("give action or script, not both")
 		}
-		cli := s.cli(in.Server)
+		tg := s.target(in.Server)
+		cli := tg.cli
 		args := flag("-C", in.Client)
 		args = append(args, "do")
 		if in.Script != "" {
@@ -202,7 +207,7 @@ func (s *Server) registerDo() {
 		if a := marshalArgs(in.Args); a != "" {
 			args = append(args, "--args", a)
 		}
-		args = append(args, flag("-s", s.sessionOr(in.Session))...)
+		args = append(args, flag("-s", tg.sessionOr(in.Session))...)
 		args = append(args, flag("-b", in.Block)...)
 		if in.For != "" {
 			d, err := parseDuration(in.For, 0)
@@ -220,9 +225,9 @@ func (s *Server) registerDo() {
 		args = append(args, "--json")
 		raw, err := cli.Run(ctx, args...)
 		if err != nil {
-			return nil, nil, toolErr(err)
+			return nil, nil, tg.toolErr(ctx, err)
 		}
-		return jsonResult(map[string]any{"ok": true, "result": rawOrText(raw)}), nil, nil
+		return jsonResult(tg.annotate(map[string]any{"ok": true, "result": rawOrText(raw)})), nil, nil
 	})
 }
 
@@ -250,12 +255,13 @@ func (s *Server) registerAPI() {
 		Annotations: &mcp.ToolAnnotations{OpenWorldHint: ptr(false)},
 		InputSchema: schema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in apiIn) (*mcp.CallToolResult, any, error) {
-		cli := s.cli(in.Server)
+		tg := s.target(in.Server)
+		cli := tg.cli
 		switch in.Op {
 		case "list":
 			raw, err := cli.Run(ctx, "api", "list", "--json")
 			if err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			if in.Full {
 				return jsonResult(rawOrText(raw)), nil, nil
@@ -295,7 +301,12 @@ func (s *Server) registerAPI() {
 			}
 			if in.Block != "" {
 				// Block methods are documented by the block, not the server API.
-				args := append([]string{"block", "inspect"}, s.scopeArgs(in.Session, in.Window)...)
+				session, err := tg.sessionArg(in.Session)
+				if err != nil {
+					return nil, nil, err
+				}
+				args := append([]string{"block", "inspect"}, flag("-s", session)...)
+				args = append(args, flag("-w", in.Window)...)
 				args = append(args, in.Block, "--json")
 				var bi struct {
 					API struct {
@@ -303,7 +314,7 @@ func (s *Server) registerAPI() {
 					} `json:"api"`
 				}
 				if err := cli.RunJSON(ctx, &bi, args...); err != nil {
-					return nil, nil, toolErr(err)
+					return nil, nil, tg.toolErr(ctx, err)
 				}
 				m, ok := bi.API.Methods[in.Method]
 				if !ok {
@@ -318,7 +329,7 @@ func (s *Server) registerAPI() {
 			}
 			var v any
 			if err := cli.RunJSON(ctx, &v, "api", "describe", in.Method, "--json"); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return jsonResult(v), nil, nil
 		case "call":
@@ -327,12 +338,17 @@ func (s *Server) registerAPI() {
 			}
 			var args []string
 			if in.Block != "" {
+				session, err := tg.sessionArg(in.Session)
+				if err != nil {
+					return nil, nil, err
+				}
 				args = []string{"block", "call"}
-				args = append(args, s.scopeArgs(in.Session, in.Window)...)
+				args = append(args, flag("-s", session)...)
+				args = append(args, flag("-w", in.Window)...)
 				args = append(args, "-b", in.Block, in.Method)
 			} else {
 				args = []string{"api", "call"}
-				args = append(args, flag("-s", s.sessionOr(in.Session))...)
+				args = append(args, flag("-s", tg.sessionOr(in.Session))...)
 				args = append(args, in.Method)
 			}
 			if a := marshalArgs(in.Args); a != "" {
@@ -340,7 +356,7 @@ func (s *Server) registerAPI() {
 			}
 			raw, err := cli.Run(ctx, args...)
 			if err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return jsonResult(rawOrText(raw)), nil, nil
 		}

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -54,6 +55,9 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any)
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	if args == nil {
+		args = map[string]any{} // the SDK applies schema defaults into the map
+	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
@@ -90,8 +94,8 @@ func TestLiveEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 13 {
-		t.Errorf("want 13 tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 14 {
+		t.Errorf("want 14 tools, got %d", len(tools.Tools))
 	}
 	if !strings.Contains(cs.InitializeResult().Instructions, "Rex is a terminal multiplexer") {
 		t.Error("instructions missing")
@@ -113,6 +117,11 @@ func TestLiveEndToEnd(t *testing.T) {
 	}
 	call(t, cs, "rex_inspect", map[string]any{"what": "sessions"})
 	call(t, cs, "rex_inspect", map[string]any{"what": "hosts"})
+	hosts := call(t, cs, "rex_hosts", nil)
+	if hosts["home"] == nil || hosts["hosts"] == nil {
+		t.Errorf("rex_hosts: %v", hosts)
+	}
+	call(t, cs, "rex_hosts", map[string]any{"action": "check"})
 	call(t, cs, "rex_inspect", map[string]any{"what": "block_types"})
 	call(t, cs, "rex_inspect", map[string]any{"what": "server"})
 
@@ -318,4 +327,79 @@ func TestDefaultsRefuseOwnPane(t *testing.T) {
 	if !strings.Contains(msg, "own pane") {
 		t.Errorf("want own-pane refusal, got %s", msg)
 	}
+}
+
+// TestLiveRemoteHost drives a saved host end to end through its label. It
+// needs a real host: set REX_MCP_TEST_HOST to a label from rex hosts that
+// is reachable from here. It creates one scratch session on that host and
+// kills it; nothing else there is touched.
+func TestLiveRemoteHost(t *testing.T) {
+	host := os.Getenv("REX_MCP_TEST_HOST")
+	if host == "" {
+		t.Skip("REX_MCP_TEST_HOST not set: no saved host to test against")
+	}
+	cs, _ := liveWith(t, Config{Session: "session:not-on-the-remote", Block: "block:not-on-the-remote"})
+
+	hosts := call(t, cs, "rex_hosts", nil)
+	found := false
+	for _, h := range hosts["hosts"].([]any) {
+		if strings.EqualFold(h.(map[string]any)["label"].(string), host) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("%q is not a saved host: %v", host, hosts["hosts"])
+	}
+	chk := call(t, cs, "rex_hosts", map[string]any{"action": "check", "labels": []string{host}})
+	if r, _ := chk["reachable"].([]any); len(r) != 1 {
+		t.Fatalf("%q is not reachable: %v", host, chk)
+	}
+
+	who := call(t, cs, "rex_whoami", map[string]any{"server": host})
+	if who["remote"] != true {
+		t.Errorf("whoami: %v", who)
+	}
+	// The local defaults are not applied there.
+	if msg := callErr(t, cs, "rex_capture", map[string]any{"server": host}); !strings.Contains(msg, "session is required when server is set") {
+		t.Errorf("capture without IDs: %s", msg)
+	}
+
+	label := "mcp-remote-" + time.Now().Format("150405")
+	created := call(t, cs, "rex_session", map[string]any{"server": host, "action": "create", "label": label, "cwd": "/tmp"})
+	sid, _ := created["session_id"].(string)
+	bid, _ := created["block_id"].(string)
+	if sid == "" || bid == "" || created["server"] != host {
+		t.Fatalf("create: %v", created)
+	}
+	t.Cleanup(func() {
+		call(t, cs, "rex_session", map[string]any{"server": host, "action": "kill", "sessions": []string{sid}})
+	})
+
+	split := call(t, cs, "rex_run", map[string]any{"server": host, "session": sid, "placement": "split", "anchor": bid, "direction": "below", "ratio": 40, "label": "monitor", "command": []string{"sh", "-c", "echo remote-ok; sleep 30"}, "focus": false})
+	mon, _ := split["block_id"].(string)
+	if mon == "" || split["server"] != host {
+		t.Fatalf("split: %v", split)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	var screen string
+	for time.Now().Before(deadline) {
+		cap := call(t, cs, "rex_capture", map[string]any{"server": host, "session": sid, "block": mon})
+		screen = cap["text"].(string)
+		if strings.Contains(screen, "remote-ok") {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if !strings.Contains(screen, "remote-ok") {
+		t.Errorf("capture on %s: %q", host, screen)
+	}
+	ins := call(t, cs, "rex_inspect", map[string]any{"server": host, "what": "session", "session": sid, "with_process": true})
+	if sum, _ := ins["summary"].(map[string]any); sum == nil || len(sum["windows"].([]any)) != 1 || ins["server"] != host {
+		t.Errorf("inspect: %v", ins)
+	}
+	sessions := call(t, cs, "rex_inspect", map[string]any{"server": host, "what": "sessions"})
+	if sessions["server"] != host {
+		t.Errorf("sessions: %v", sessions)
+	}
+	call(t, cs, "rex_layout", map[string]any{"server": host, "session": sid, "action": "close", "target": mon})
 }

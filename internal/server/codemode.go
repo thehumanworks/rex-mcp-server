@@ -47,7 +47,7 @@ func (s *Server) newCodeRegistry() *mcptool.Registry {
 		Description: codeDescription(),
 		Annotations: &mcp.ToolAnnotations{OpenWorldHint: ptr(false)},
 		Params: map[string]*jsonschema.Schema{
-			"server": {Type: "string", Description: "Rex host label or address that tools called from the script default to"},
+			"server": {Type: "string", Description: "Saved host label (see rex_hosts) or server address that tool calls in the script default to. Remote calls inherit no session or pane from the caller."},
 		},
 		Prepare:        s.prepareCode,
 		Sandbox:        codemode.Options{Timeout: 60 * time.Second, MaxLogChars: 16 << 10},
@@ -66,11 +66,13 @@ func addTool[In any](s *Server, t *mcp.Tool, h mcp.ToolHandlerFor[In, any]) {
 func codeDescription() string {
 	return fmt.Sprintf(`Run JavaScript that drives Rex. The code is the body of an async function in a sandbox (no network, filesystem, timers, or imports); only its return value and console output come back, so filter and summarise data in code instead of returning it raw.
 
-Tools are async methods on the global `+"`%s`"+`, each taking one object argument: whoami, inspect, capture, send, run, wait, session, tab, pane, client, api, rules. Example: `+"`const r = await %s.run({argv: [\"ls\"], wait: \"10s\"}); return r.exit_code;`"+`. Independent calls run in parallel with Promise.all. A failed call throws an Error with the tool's message; catch it when a fallback exists.
+Tools are async methods on the global `+"`%s`"+`, each taking one object argument: whoami, inspect, hosts, run, capture, send, wait, session, layout, client, events, do, api. Example: `+"`const r = await %s.run({argv: [\"ls\"], wait: \"10s\"}); return r.exit_code;`"+`. Independent calls run in parallel with Promise.all. A failed call throws an Error with the tool's message; catch it when a fallback exists.
 
 Discover from inside the script, not from memory: `+"`await search(\"what you need\")`"+` returns matching tools, server API methods (api.*), and pane methods (block.*) with paths; `+"`await describe(path)`"+` returns TypeScript types and how to call it (describe(\"%s\") lists every tool). The result of describe is data to read; print it with console.log or return it, then write the next script.
 
-Use this for anything that takes more than one step: inspect-then-act, loops over panes, waiting on processes, or building a report. Verify outcomes in the same script (capture a pane after sending to it).`, codeNamespace, codeNamespace, codeNamespace)
+Use this for anything that takes more than one step: inspect-then-act, loops over panes, waiting on processes, or building a report. Verify outcomes in the same script (capture a pane after sending to it).
+
+The server argument makes every call in the script go to that saved host (see rex.hosts) unless a call names its own server. On another host nothing is inherited from the caller's session or pane: pass session and block explicitly.`, codeNamespace, codeNamespace, codeNamespace)
 }
 
 // prepareCode runs before each script: it resolves the server override and
@@ -144,7 +146,7 @@ func (s *Server) apiCatalog(ctx context.Context, server string) ([]catalog.Entry
 	lctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	c := &apiCatalog{built: time.Now()}
-	if err := s.cli(server).RunJSON(lctx, &doc, "api", "list", "--json"); err != nil {
+	if err := s.target(server).cli.RunJSON(lctx, &doc, "api", "list", "--json"); err != nil {
 		c.warning = "server API methods are not searchable right now: " + toolErr(err).Error()
 		c.built = time.Time{} // retry next time
 	}

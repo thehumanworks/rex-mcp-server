@@ -32,6 +32,10 @@ type Client struct {
 	ExecTimeout time.Duration
 	// Env is appended to the process environment.
 	Env []string
+	// StripEnv names variables removed from the process environment, after
+	// Env is appended. Rex reads REX_SESSION and REX_BLOCK as defaults, so a
+	// client for another server strips them: they belong to the local one.
+	StripEnv []string
 	// Logger receives one debug line per command. Nil disables logging.
 	Logger *slog.Logger
 }
@@ -75,6 +79,14 @@ func (c *Client) With(server string) *Client {
 	return &cp
 }
 
+// WithoutEnv returns a copy of the client whose commands do not see the
+// named environment variables.
+func (c *Client) WithoutEnv(names ...string) *Client {
+	cp := *c
+	cp.StripEnv = append(append([]string{}, c.StripEnv...), names...)
+	return &cp
+}
+
 func (c *Client) bin() string {
 	if c.Bin != "" {
 		return c.Bin
@@ -97,9 +109,32 @@ func (c *Client) globalArgs() []string {
 func (c *Client) Command(ctx context.Context, args ...string) *exec.Cmd {
 	full := append(c.globalArgs(), args...)
 	cmd := exec.CommandContext(ctx, c.bin(), full...)
-	cmd.Env = append(os.Environ(), c.Env...)
+	cmd.Env = c.environ()
 	cmd.WaitDelay = 2 * time.Second
 	return cmd
+}
+
+// environ is the process environment plus Env, minus StripEnv.
+func (c *Client) environ() []string {
+	env := append(os.Environ(), c.Env...)
+	if len(c.StripEnv) == 0 {
+		return env
+	}
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		stripped := false
+		for _, s := range c.StripEnv {
+			if name == s {
+				stripped = true
+				break
+			}
+		}
+		if !stripped {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // Run runs rex and returns its stdout. A nonzero exit returns stdout together

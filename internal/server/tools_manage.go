@@ -39,12 +39,16 @@ func (s *Server) registerSession() {
 		Annotations: destructive,
 		InputSchema: schema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in sessionIn) (*mcp.CallToolResult, any, error) {
-		cli := s.cli(in.Server)
+		tg := s.target(in.Server)
+		cli := tg.cli
 		switch in.Action {
 		case "list", "":
 			var v any
 			if err := cli.RunJSON(ctx, &v, "ls", "--json"); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
+			}
+			if m, ok := v.(map[string]any); ok && tg.remote {
+				m["server"] = tg.server
 			}
 			return jsonResult(v), nil, nil
 		case "create":
@@ -71,9 +75,9 @@ func (s *Server) registerSession() {
 				} `json:"initial_windows"`
 			}
 			if err := cli.RunJSON(ctx, &v, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
-			out := map[string]any{"session_id": v.SessionID, "label": in.Label}
+			out := tg.annotate(map[string]any{"session_id": v.SessionID, "label": in.Label})
 			if len(v.InitialWindows) > 0 {
 				out["window_id"] = v.InitialWindows[0].WindowID
 				out["block_ids"] = v.InitialWindows[0].BlockIDs
@@ -81,22 +85,29 @@ func (s *Server) registerSession() {
 					out["block_id"] = v.InitialWindows[0].BlockIDs[0]
 				}
 			}
-			out["hint"] = "Pass session=" + v.SessionID + " to later calls. The caller's own session is unchanged."
+			if tg.remote {
+				out["hint"] = "Pass session=" + v.SessionID + " and server=" + tg.server + " to later calls; the session lives on that host and cwd was a path there. The caller's own session is unchanged."
+			} else {
+				out["hint"] = "Pass session=" + v.SessionID + " to later calls. The caller's own session is unchanged."
+			}
 			return jsonResult(out), nil, nil
 		case "rename":
 			if in.Label == "" {
 				return nil, nil, fmt.Errorf("label is required")
 			}
-			sel := s.sessionOr(in.Session)
-			if sel == "" {
-				return nil, nil, fmt.Errorf("session is required")
+			sel, err := tg.needSession(in.Session)
+			if err != nil {
+				return nil, nil, err
 			}
 			if _, err := cli.Run(ctx, "session", "rename", sel, in.Label); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
-			return jsonResult(map[string]any{"ok": true, "session": sel, "label": in.Label}), nil, nil
+			return jsonResult(tg.annotate(map[string]any{"ok": true, "session": sel, "label": in.Label})), nil, nil
 		case "move":
-			sel := s.sessionOr(in.Session)
+			sel, err := tg.sessionArg(in.Session)
+			if err != nil {
+				return nil, nil, err
+			}
 			args := []string{"session", "move"}
 			if sel != "" {
 				args = append(args, sel)
@@ -112,9 +123,9 @@ func (s *Server) registerSession() {
 				return nil, nil, fmt.Errorf("move needs before, after, or index")
 			}
 			if _, err := cli.Run(ctx, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
-			return jsonResult(map[string]any{"ok": true, "session": sel}), nil, nil
+			return jsonResult(tg.annotate(map[string]any{"ok": true, "session": sel})), nil, nil
 		case "kill":
 			targets := in.Sessions
 			if len(targets) == 0 && in.Session != "" {
@@ -124,9 +135,9 @@ func (s *Server) registerSession() {
 				return nil, nil, fmt.Errorf("sessions is required; the caller's session is never killed implicitly")
 			}
 			if _, err := cli.Run(ctx, append([]string{"kill"}, targets...)...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
-			return jsonResult(map[string]any{"ok": true, "killed": targets}), nil, nil
+			return jsonResult(tg.annotate(map[string]any{"ok": true, "killed": targets})), nil, nil
 		}
 		return nil, nil, fmt.Errorf("unknown action %q", in.Action)
 	})
@@ -167,15 +178,22 @@ func (s *Server) registerLayout() {
 		Annotations: destructive,
 		InputSchema: schema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in layoutIn) (*mcp.CallToolResult, any, error) {
-		cli := s.cli(in.Server)
-		scope := s.scopeArgs(in.Session, in.Window)
-		sessionScope := flag("-s", s.sessionOr(in.Session))
+		tg := s.target(in.Server)
+		cli := tg.cli
+		session, err := tg.sessionArg(in.Session)
+		if err != nil {
+			return nil, nil, err
+		}
+		sessionScope := flag("-s", session)
+		scope := append(append([]string{}, sessionScope...), flag("-w", in.Window)...)
+		// Pane targets default to the caller's pane only locally.
+		paneOr := func(v string) string { return tg.blockOr(v) }
 		kind := in.Kind
 		if kind == "" {
 			kind = "block"
 		}
 		ok := func(extra map[string]any) (*mcp.CallToolResult, any, error) {
-			out := map[string]any{"ok": true, "action": in.Action}
+			out := tg.annotate(map[string]any{"ok": true, "action": in.Action})
 			for k, v := range extra {
 				out[k] = v
 			}
@@ -206,12 +224,15 @@ func (s *Server) registerLayout() {
 				args = append(args, "--wrap")
 			}
 			if _, err := cli.Run(ctx, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return ok(map[string]any{"target": in.Target, "direction": in.Direction})
 		case "zoom":
+			if paneOr(in.Target) == "" && tg.remote {
+				return nil, nil, fmt.Errorf("target is required when server is set: the caller's pane belongs to the local server, not to %s", tg.label())
+			}
 			args := append([]string{"zoom"}, scope...)
-			if t := s.blockOr(in.Target); t != "" {
+			if t := paneOr(in.Target); t != "" {
 				args = append(args, t)
 			}
 			switch in.Zoom {
@@ -221,15 +242,18 @@ func (s *Server) registerLayout() {
 				args = append(args, "--off")
 			}
 			if _, err := cli.Run(ctx, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
-			return ok(map[string]any{"target": s.blockOr(in.Target), "zoom": firstNonEmpty(in.Zoom, "toggle")})
+			return ok(map[string]any{"target": paneOr(in.Target), "zoom": firstNonEmpty(in.Zoom, "toggle")})
 		case "move":
 			if in.Direction == "" || in.Anchor == "" {
 				return nil, nil, fmt.Errorf("move needs direction and anchor")
 			}
+			if paneOr(in.Target) == "" && tg.remote {
+				return nil, nil, fmt.Errorf("target is required when server is set: the caller's pane belongs to the local server, not to %s", tg.label())
+			}
 			args := append([]string{"move"}, scope...)
-			if t := s.blockOr(in.Target); t != "" {
+			if t := paneOr(in.Target); t != "" {
 				args = append(args, t)
 			}
 			args = append(args, in.Direction, in.Anchor)
@@ -237,16 +261,16 @@ func (s *Server) registerLayout() {
 				args = append(args, "--ratio", strconv.Itoa(in.Ratio))
 			}
 			if _, err := cli.Run(ctx, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
-			return ok(map[string]any{"target": s.blockOr(in.Target), "anchor": in.Anchor, "direction": in.Direction})
+			return ok(map[string]any{"target": paneOr(in.Target), "anchor": in.Anchor, "direction": in.Direction})
 		case "swap":
-			t := s.blockOr(in.Target)
+			t := paneOr(in.Target)
 			if t == "" || in.Other == "" {
 				return nil, nil, fmt.Errorf("swap needs target and other")
 			}
 			if _, err := cli.Run(ctx, append(append([]string{"swap"}, scope...), t, in.Other)...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return ok(map[string]any{"target": t, "other": in.Other})
 		case "rename":
@@ -261,13 +285,13 @@ func (s *Server) registerLayout() {
 				}
 			} else {
 				args = append([]string{"block", "rename"}, scope...)
-				if t := s.blockOr(in.Target); t != "" {
+				if t := paneOr(in.Target); t != "" {
 					args = append(args, t)
 				}
 			}
 			args = append(args, in.Label)
 			if _, err := cli.Run(ctx, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return ok(map[string]any{"kind": kind, "target": in.Target, "label": in.Label})
 		case "close":
@@ -286,7 +310,7 @@ func (s *Server) registerLayout() {
 			}
 			args = append(args, targets...)
 			if _, err := cli.Run(ctx, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return ok(map[string]any{"kind": kind, "closed": targets})
 		case "tab_move":
@@ -305,7 +329,7 @@ func (s *Server) registerLayout() {
 				return nil, nil, fmt.Errorf("tab_move needs before, after, or index")
 			}
 			if _, err := cli.Run(ctx, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return ok(map[string]any{"target": in.Target})
 		}
@@ -337,7 +361,8 @@ func (s *Server) registerClient() {
 		Annotations: additive,
 		InputSchema: schema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in clientIn) (*mcp.CallToolResult, any, error) {
-		cli := s.cli(in.Server)
+		tg := s.target(in.Server)
+		cli := tg.cli
 		clientFlag := flag("-C", in.Client)
 		switch in.Action {
 		case "list", "":
@@ -350,7 +375,7 @@ func (s *Server) registerClient() {
 				Clients []map[string]any `json:"clients"`
 			}
 			if err := cli.RunJSON(ctx, &v, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			var out []map[string]any
 			for _, c := range v.Clients {
@@ -366,14 +391,14 @@ func (s *Server) registerClient() {
 			args = append(args, "--json")
 			var v any
 			if err := cli.RunJSON(ctx, &v, args...); err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return jsonResult(v), nil, nil
 		case "actions":
 			args := append(clientFlag, "actions", "--json")
 			raw, err := cli.Run(ctx, args...)
 			if err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			if in.Full {
 				return jsonResult(rawOrText(raw)), nil, nil
@@ -428,7 +453,7 @@ func (s *Server) registerClient() {
 			args = append(args, "--json")
 			raw, err := cli.Run(ctx, args...)
 			if err != nil {
-				return nil, nil, toolErr(err)
+				return nil, nil, tg.toolErr(ctx, err)
 			}
 			return jsonResult(map[string]any{"ok": true, "action": in.Name, "result": rawOrText(raw)}), nil, nil
 		}

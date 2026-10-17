@@ -2,6 +2,7 @@ package rexcli
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -52,5 +53,28 @@ func TestRunMissingBinary(t *testing.T) {
 	}
 	if _, ok := err.(*Error); !ok {
 		t.Fatalf("expected *Error, got %T", err)
+	}
+}
+
+func TestWithoutEnv(t *testing.T) {
+	c := &Client{Env: []string{"REX_SESSION=session:x", "REX_BLOCK=block:me", "OTHER=1"}}
+	has := func(cmd []string, name string) bool {
+		for _, kv := range cmd {
+			if k, _, _ := strings.Cut(kv, "="); k == name {
+				return true
+			}
+		}
+		return false
+	}
+	local := c.Command(context.Background(), "ls").Env
+	if !has(local, "REX_SESSION") || !has(local, "REX_BLOCK") || !has(local, "OTHER") {
+		t.Fatalf("local env lost variables: %v", local)
+	}
+	remote := c.WithoutEnv("REX_SESSION", "REX_BLOCK").Command(context.Background(), "ls").Env
+	if has(remote, "REX_SESSION") || has(remote, "REX_BLOCK") || !has(remote, "OTHER") {
+		t.Fatalf("remote env: %v", remote)
+	}
+	if len(c.StripEnv) != 0 {
+		t.Fatal("WithoutEnv must copy, not mutate")
 	}
 }

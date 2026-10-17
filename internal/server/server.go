@@ -64,6 +64,10 @@ type Server struct {
 	code  *mcptool.Registry // every tool registers through it, for code mode
 	catMu sync.Mutex
 	cats  map[string]*apiCatalog // API and block methods per server override
+
+	hostsMu    sync.Mutex
+	hostsCache []string // saved host labels, for error hints
+	hostsAt    time.Time
 }
 
 // New builds the server and registers every tool, resource, and prompt.
@@ -132,7 +136,7 @@ func (s *Server) instructions() string {
 		if s.cfg.Block != "" {
 			loc += fmt.Sprintf(" in pane %s", s.cfg.Block)
 		}
-		loc += ". Tools default to that session and pane when no target is given. Never send input to that pane: it is where the agent itself runs."
+		loc += ". Tools default to that session and pane when no target is given and no other server is named. Never send input to that pane: it is where the agent itself runs."
 	}
 	var code string
 	switch s.cfg.CodeMode {
@@ -145,38 +149,14 @@ func (s *Server) instructions() string {
 	return strings.ReplaceAll(out, "{{CODEMODE}}", code)
 }
 
-// cli returns the rex client for an optional server override.
-func (s *Server) cli(server string) *rexcli.Client { return s.rex.With(server) }
-
-// sessionOr returns the session selector or the caller's default.
-func (s *Server) sessionOr(v string) string {
-	if v != "" {
-		return v
-	}
-	return s.cfg.Session
-}
-
-// blockOr returns the block selector or the caller's default.
-func (s *Server) blockOr(v string) string {
-	if v != "" {
-		return v
-	}
-	return s.cfg.Block
-}
+// Tools resolve their server argument with s.target, which also decides
+// whether the caller's session and pane defaults apply; see target.go.
 
 func flag(name, value string) []string {
 	if value == "" {
 		return nil
 	}
 	return []string{name, value}
-}
-
-// scopeArgs builds -s/-w flags with defaults applied.
-func (s *Server) scopeArgs(session, window string) []string {
-	var a []string
-	a = append(a, flag("-s", s.sessionOr(session))...)
-	a = append(a, flag("-w", window)...)
-	return a
 }
 
 // --- results -------------------------------------------------------------

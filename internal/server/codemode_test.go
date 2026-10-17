@@ -11,7 +11,7 @@ import (
 
 func TestCodeToolRegistryOffline(t *testing.T) {
 	s := New(Config{Version: "test"})
-	if n := len(s.code.Tools()); n != 12 {
+	if n := len(s.code.Tools()); n != 13 {
 		t.Fatalf("registry has %d tools", n)
 	}
 	// Scripts reach tools by member name, full name, or namespace path, and
@@ -33,7 +33,7 @@ func TestCodeToolRegistryOffline(t *testing.T) {
 	}
 
 	only := New(Config{Version: "test", CodeMode: CodeModeOnly})
-	if n := len(only.code.Tools()); n != 12 {
+	if n := len(only.code.Tools()); n != 13 {
 		t.Errorf("only mode registry: %d", n)
 	}
 	if !strings.Contains(only.instructions(), "Everything happens through `rex_code`") {

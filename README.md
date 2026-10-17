@@ -2,9 +2,9 @@
 
 An [MCP](https://modelcontextprotocol.io) server that lets agents drive
 [Rex](https://www.superlogical.com/rex), the terminal multiplexer. It is the
-`/rex` skill turned into a toolkit: twelve tools cover sessions, tabs, panes,
-terminals, connected apps, events, and Lua, and an escape hatch reaches every
-method the Rex server API exposes.
+`/rex` skill turned into a toolkit: thirteen tools cover sessions, tabs,
+panes, terminals, connected apps, events, Lua, and saved remote hosts, and an
+escape hatch reaches every method the Rex server API exposes.
 
 The server shells out to the installed `rex` CLI, so it works wherever `rex`
 works, including against remote hosts, and it inherits the CLI's permissions.
@@ -43,7 +43,11 @@ HTTP). Bind to localhost only; the server has no authentication of its own.
 
 When the client runs inside a Rex pane, `REX_SESSION` and `REX_BLOCK` are
 inherited and become the default targets, and the server refuses to type into
-the agent's own pane. Outside Rex, tools need an explicit `session`.
+the agent's own pane. Outside Rex, tools need an explicit `session`. The
+defaults belong to the local server: a call that names another host with
+`server` gets none of them (see [Remote hosts](#remote-hosts)), and when
+`-server` points the whole process at another host the inherited variables
+are ignored.
 
 Flags: `-rex`, `-server` (Rex host label, like `rex --server`), `-rex-timeout`,
 `-session`, `-block`, `-http`, `-codemode`, `-log-level`, `-version`.
@@ -55,6 +59,7 @@ Environment: `REX_MCP_REX`, `REX_MCP_SERVER`, `REX_MCP_CODEMODE`, `REX_MCP_LOG`.
 | --- | --- |
 | `rex_whoami` | Server, identity, and the caller's own session and pane. |
 | `rex_inspect` | Sessions, one session's tabs and panes (with processes), a window, a block and its methods, clients, block types, server status, hosts. |
+| `rex_hosts` | The saved remote hosts (`rex hosts`) with endpoints and origin, and a reachability check. |
 | `rex_run` | Start a program or shell in a new tab or split; optionally wait for it and return exit code and screen. |
 | `rex_capture` | A pane's screen (text, HTML, or VT) plus its foreground process and last exit. |
 | `rex_send` | Type text and key presses into a pane. |
@@ -70,6 +75,88 @@ Environment: `REX_MCP_REX`, `REX_MCP_SERVER`, `REX_MCP_CODEMODE`, `REX_MCP_LOG`.
 Every tool takes optional `session`, `block`/`window` where relevant, and
 `server` for another host. Read-only and destructive tools carry the matching
 MCP annotations.
+
+## Remote hosts
+
+Rex is client/server. The **server** owns sessions, windows, and panes and
+runs the programs in them; the Rex app and the `rex` CLI are **clients** that
+connect to it, locally over a Unix socket or remotely over the network. This
+MCP server is one more client: it runs where the agent runs and connects to
+whichever Rex server a call names. Every session it creates on a remote host
+lives there, and every `cwd`, path, and program in such a call is the remote
+machine's.
+
+Prerequisites, all handled by the `rex` CLI, not by this server:
+
+- The remote machine runs a Rex server reachable from here: over Tailscale
+  (Rex can expose itself on the tailnet and reports the HTTPS URL in `rex
+  server status`), or at an address with a port that another machine can
+  reach. A Unix socket is local only.
+- The user has saved it as a host with a label: `rex hosts add studio
+  https://studio.tail1234.ts.net`. Hosts are kept by the user's home server,
+  so every device that follows the same home sees the same list. `rex hosts
+  check` says which hosts answer from here.
+- The user's identity is admitted by the remote server. The CLI carries the
+  credentials; this server inherits whatever `rex -S LABEL whoami` gets.
+
+Tools route a call with `server=<label>` as `rex -S LABEL ...`. An address
+works in place of a label. Three rules keep remote and local apart:
+
+1. **Nothing is inherited on another host.** `REX_SESSION` and `REX_BLOCK`
+   identify the agent's pane on the local server, so a remote call gets no
+   session or pane default, the `rex` process it spawns does not see those
+   variables, and a tool that needs an ID says so (`session is required when
+   server is set ...`) rather than guessing. `rex_inspect` with no target
+   lists the host's sessions instead of inspecting the local one.
+2. **No silent fallback.** An unknown label is probed as an address and
+   fails; the error names the saved labels. A saved host that does not answer
+   says so and points at `rex_hosts action=check`. Nothing is retried against
+   the local server.
+3. **Results carry the host.** Remote results include `server`, and session
+   creation hints to pass both `session` and `server` on later calls.
+
+A complete example, from discovery to cleanup. Only the session the example
+creates is removed at the end.
+
+```text
+rex_hosts                                    -> hosts: [{label: "studio", endpoints: [...], from: "home"}, ...]
+rex_hosts action=check labels=["studio"]     -> reachable: ["studio"]
+rex_whoami server=studio                     -> remote: true, tool_defaults: {server: "studio"}
+rex_session action=create server=studio label=deploy-watch cwd=/srv/app
+                                             -> session_id: S, block_id: B, server: "studio"
+rex_run server=studio session=S placement=split anchor=B direction=below ratio=40
+        label=monitor command=["htop"] focus=false
+                                             -> block_id: M
+rex_inspect server=studio session=S what=session with_process=true
+                                             -> one tab, two panes, htop running in M
+rex_capture server=studio session=S block=M  -> the monitor's screen and process state
+rex_send server=studio session=S block=M keys=["q"]
+rex_layout server=studio session=S action=close target=M
+rex_session server=studio action=kill sessions=[S]
+```
+
+The same in code mode, where the `server` argument of `rex_code` becomes the
+default for every call in the script:
+
+```js
+// rex_code server="studio"
+const s = await rex.session({action: "create", label: "deploy-watch", cwd: "/srv/app"});
+try {
+  const m = await rex.run({session: s.session_id, placement: "split", anchor: s.block_id,
+                           direction: "below", ratio: 40, label: "monitor", command: ["htop"], focus: false});
+  const shot = await rex.capture({session: s.session_id, block: m.block_id});
+  return shot.screen.split("\n").slice(0, 3);
+} finally {
+  await rex.session({action: "kill", sessions: [s.session_id]});
+}
+```
+
+`rex_hosts` itself ignores `server`: the hosts list is the user's, not a
+server's. Resources (`rex://sessions`, `rex://session/{id}`) and prompts
+address the default server only; `rex_events` takes `server` like the tools.
+Adding, editing, and removing hosts stays with the CLI (`rex hosts add`,
+`rex hosts remove`) or `rex_api` (`hosts.put`, `hosts.remove`), since those
+change the user's saved configuration.
 
 ## Code mode
 
@@ -146,3 +233,12 @@ written without a Nix installation to test it on, so expect to fill in the
 The integration test (`internal/server/integration_test.go`) creates a scratch
 session named `mcp-test-*`, exercises every tool, resource, and prompt against
 it, and kills it afterwards. It skips when `rex whoami` fails.
+
+The remote-host behaviour has deterministic tests that need no Rex server:
+`fakerex_test.go` makes the test binary act as `rex`, recording every
+invocation and answering with canned JSON, and `remote_test.go` checks host
+discovery, `-S` routing, that remote calls inherit no local IDs or
+environment, error hints, local compatibility, and code mode. One live test,
+`TestLiveRemoteHost`, drives a real saved host through its label when
+`REX_MCP_TEST_HOST=<label>` is set; it creates and kills one scratch session
+there.

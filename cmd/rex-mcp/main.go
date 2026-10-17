@@ -53,12 +53,19 @@ func main() {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
 
+	// REX_SESSION and REX_BLOCK describe the pane this process runs in, on
+	// the local server. When -server points the whole MCP server at another
+	// host they would be wrong there, so only explicit -session/-block apply.
 	envSession, envBlock := server.EnvLocation()
-	if *session == "" {
-		*session = envSession
-	}
-	if *block == "" {
-		*block = envBlock
+	if *rexServer != "" && (envSession != "" || envBlock != "") && *session == "" && *block == "" {
+		logger.Info("ignoring REX_SESSION and REX_BLOCK: they belong to the local server, not to -server", "server", *rexServer)
+	} else {
+		if *session == "" {
+			*session = envSession
+		}
+		if *block == "" {
+			*block = envBlock
+		}
 	}
 
 	cli := &rexcli.Client{Bin: *rexBin, Server: *rexServer, Timeout: *rexTimeout, Logger: logger}
